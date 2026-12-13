@@ -1,12 +1,47 @@
 class_name Arena
 extends RefCounted
-## Builds the venue: environment, light rig, ring with ropes and colliders, and an
-## instanced crowd that bounces and flashes cameras via a vertex shader.
+## Builds the venue: environment, light rig, an octagon cage with a chain-link fence and
+## colliders, and an instanced crowd that bounces and flashes cameras via a vertex shader.
 
-const RING_INNER := 3.05  # boxers stay inside this half-width
-const POST := 3.25
-const ROPE_HEIGHTS := [0.5, 0.88, 1.26]
+const CAGE := 3.9  # fence apothem: centre to the middle of each fence panel
+const FIGHT_LIMIT := CAGE - 0.38  # fighters' roots stay this far from the centre per face
+const FENCE_H := 1.8
+const MAT_LAYER := 2  # render layer only the canvas is on, so blood decals hit nothing else
 const FLOOR_Y := -1.4
+
+## Black vinyl-coated chain link: diamond wires antialiased with fwidth so they stay
+## clean from any distance.
+const FENCE_SHADER := """
+shader_type spatial;
+render_mode blend_mix, cull_disabled, depth_draw_opaque;
+uniform vec2 size = vec2(3.2, 1.8);
+void fragment() {
+	vec2 p = UV * size / 0.055;
+	vec2 q = vec2(p.x + p.y, p.x - p.y) * 0.7071;
+	vec2 g = abs(fract(q) - 0.5);
+	vec2 w = fwidth(q) * 1.2;
+	float wire = max(1.0 - smoothstep(0.0, 0.06 + w.x, 0.5 - g.x), 1.0 - smoothstep(0.0, 0.06 + w.y, 0.5 - g.y));
+	ALBEDO = vec3(0.035, 0.037, 0.04);
+	METALLIC = 0.5;
+	ROUGHNESS = 0.42;
+	ALPHA = wire * 0.92;
+}
+"""
+
+## Direction from the centre to the middle of fence panel k (panels face the axes and diagonals).
+static func face_normal(k: int) -> Vector3:
+	return Vector3(sin(k * PI / 4.0), 0, cos(k * PI / 4.0))
+
+
+## Pushes a ground position back inside the octagon of apothem lim.
+static func clamp_octagon(p: Vector3, lim: float) -> Vector3:
+	for _pass in 2:
+		for k in 8:
+			var n := face_normal(k)
+			var d := p.dot(n)
+			if d > lim:
+				p -= n * (d - lim)
+	return p
 
 const CROWD_SHADER := """
 shader_type spatial;
@@ -113,17 +148,20 @@ static func _ring(parent: Node3D) -> void:
 	tex.height = 256
 	tex.seamless = true
 	canvas_mat.albedo_texture = tex
-	canvas_mat.uv1_scale = Vector3(4, 4, 4)
-	_box(parent, Vector3(7.0, 0.25, 7.0), Vector3(0, -0.125, 0), canvas_mat)
+	canvas_mat.uv1_triplanar = true
+	canvas_mat.uv1_scale = Vector3(0.55, 0.55, 0.55)
+	var rv := 1.0 / cos(PI / 8.0)  # octagon vertex radius per unit apothem
+	var mat_mi := _octagon(parent, (CAGE + 0.45) * rv, 0.25, -0.125, canvas_mat)
+	mat_mi.layers = MAT_LAYER
 	var skirt := StandardMaterial3D.new()
-	skirt.albedo_color = Color(0.05, 0.06, 0.12)
+	skirt.albedo_color = Color(0.05, 0.05, 0.06)
 	skirt.roughness = 0.6
-	_box(parent, Vector3(7.1, 1.2, 7.1), Vector3(0, -0.85, 0), skirt)
+	_octagon(parent, (CAGE + 0.5) * rv, 1.2, -0.85, skirt)
 	var band := StandardMaterial3D.new()
 	band.albedo_color = Color(0.85, 0.65, 0.2)
 	band.metallic = 0.6
 	band.roughness = 0.3
-	_box(parent, Vector3(7.12, 0.06, 7.12), Vector3(0, -0.29, 0), band)
+	_octagon(parent, (CAGE + 0.51) * rv, 0.06, -0.29, band)
 	var floor_mat := StandardMaterial3D.new()
 	floor_mat.albedo_color = Color(0.035, 0.035, 0.045)
 	floor_mat.roughness = 0.4
@@ -147,70 +185,82 @@ static func _ring(parent: Node3D) -> void:
 	logo.position = Vector3(0, 0.004, 0)
 	parent.add_child(logo)
 
+	# Fence: chain-link panels between padded posts, foam top rail, vinyl bottom pad.
+	var side_len := 2.0 * CAGE * tan(PI / 8.0)
+	var fence_mat := ShaderMaterial.new()
+	var fsh := Shader.new()
+	fsh.code = FENCE_SHADER
+	fence_mat.shader = fsh
+	fence_mat.set_shader_parameter("size", Vector2(side_len, FENCE_H))
+	var pad_mat := StandardMaterial3D.new()
+	pad_mat.albedo_color = Color(0.03, 0.03, 0.035)
+	pad_mat.roughness = 0.45
+	pad_mat.clearcoat_enabled = true
+	pad_mat.clearcoat = 0.5
 	var post_mat := StandardMaterial3D.new()
-	post_mat.albedo_color = Color(0.75, 0.76, 0.8)
-	post_mat.metallic = 0.9
-	post_mat.roughness = 0.25
-	var pad_mats := {}
-	for key in ["red", "blue", "white"]:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = {red = Color(0.75, 0.05, 0.07), blue = Color(0.06, 0.18, 0.75),
-			white = Color(0.9, 0.9, 0.9)}[key]
-		m.roughness = 0.35
-		pad_mats[key] = m
-	for cx in [-1.0, 1.0]:
-		for cz in [-1.0, 1.0]:
-			var post := MeshInstance3D.new()
-			var cm := CylinderMesh.new()
-			cm.top_radius = 0.075
-			cm.bottom_radius = 0.075
-			cm.height = 1.55
-			post.mesh = cm
-			post.material_override = post_mat
-			post.position = Vector3(POST * cx, 0.65, POST * cz)
-			parent.add_child(post)
-			var corner := "white"
-			if cx < 0 and cz > 0:
-				corner = "red"
-			elif cx > 0 and cz < 0:
-				corner = "blue"
-			var pad := _box(parent, Vector3(0.2, 1.0, 0.2), Vector3((POST - 0.08) * cx, 0.85, (POST - 0.08) * cz), pad_mats[corner])
-			pad.rotation.y = PI / 4
-
-	var rope_cols := [Color(0.8, 0.06, 0.08), Color(0.92, 0.92, 0.92), Color(0.08, 0.2, 0.8)]
-	var ropes := StaticBody3D.new()
-	ropes.name = "Ropes"
-	parent.add_child(ropes)
-	for r in ROPE_HEIGHTS.size():
-		var rm := StandardMaterial3D.new()
-		rm.albedo_color = rope_cols[r]
-		rm.roughness = 0.35
-		var y: float = ROPE_HEIGHTS[r]
-		for side in 4:
-			var along_x := side < 2
-			var off := POST * (1.0 if side % 2 == 0 else -1.0)
-			var mesh := CylinderMesh.new()
-			mesh.top_radius = 0.028
-			mesh.bottom_radius = 0.028
-			mesh.height = POST * 2.0
-			mesh.radial_segments = 10
-			var mi := MeshInstance3D.new()
-			mi.mesh = mesh
-			mi.material_override = rm
-			mi.position = Vector3(0, y, off) if along_x else Vector3(off, y, 0)
-			mi.rotation = Vector3(0, 0, PI / 2) if along_x else Vector3(PI / 2, 0, 0)
-			parent.add_child(mi)
-			var cs := CollisionShape3D.new()
-			var bs := BoxShape3D.new()
-			bs.size = Vector3(POST * 2.0, 0.07, 0.07) if along_x else Vector3(0.07, 0.07, POST * 2.0)
-			cs.shape = bs
-			cs.position = mi.position
-			ropes.add_child(cs)
+	post_mat.albedo_color = Color(0.55, 0.56, 0.6)
+	post_mat.metallic = 0.85
+	post_mat.roughness = 0.3
+	var accent := {0: Color(0.75, 0.05, 0.07), 4: Color(0.06, 0.18, 0.75)}  # red and blue corners
+	var walls := StaticBody3D.new()
+	walls.name = "Fence"
+	parent.add_child(walls)
+	for k in 8:
+		var n := face_normal(k)
+		var yaw := k * PI / 4.0
+		var mid := n * CAGE
+		var qm := QuadMesh.new()
+		qm.size = Vector2(side_len, FENCE_H)
+		var panel := MeshInstance3D.new()
+		panel.mesh = qm
+		panel.material_override = fence_mat
+		panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		panel.position = mid + Vector3(0, FENCE_H * 0.5, 0)
+		panel.rotation.y = yaw
+		parent.add_child(panel)
+		var rail := _box(parent, Vector3(side_len, 0.12, 0.16), mid + n * 0.03 + Vector3(0, FENCE_H + 0.02, 0), pad_mat)
+		rail.rotation.y = yaw
+		var bottom := _box(parent, Vector3(side_len, 0.22, 0.1), mid + n * 0.02 + Vector3(0, 0.11, 0), pad_mat)
+		bottom.rotation.y = yaw
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(side_len + 0.2, FENCE_H + 0.1, 0.12)
+		cs.shape = bs
+		cs.position = mid + n * 0.06 + Vector3(0, FENCE_H * 0.5, 0)
+		cs.rotation.y = yaw
+		walls.add_child(cs)
+		# Post at the vertex between panel k and k+1.
+		var vdir := Vector3(sin(yaw + PI / 8.0), 0, cos(yaw + PI / 8.0))
+		var vpos := vdir * CAGE * rv
+		var post := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.045
+		cm.bottom_radius = 0.045
+		cm.height = FENCE_H + 0.1
+		post.mesh = cm
+		post.material_override = post_mat
+		post.position = vpos + Vector3(0, (FENCE_H + 0.1) * 0.5, 0)
+		parent.add_child(post)
+		var pmat: Material = pad_mat
+		if accent.has(k):
+			var am := StandardMaterial3D.new()
+			am.albedo_color = accent[k]
+			am.roughness = 0.4
+			pmat = am
+		var pad := MeshInstance3D.new()
+		var padm := CylinderMesh.new()
+		padm.top_radius = 0.11
+		padm.bottom_radius = 0.11
+		padm.height = 1.5
+		pad.mesh = padm
+		pad.material_override = pmat
+		pad.position = vpos - vdir * 0.05 + Vector3(0, 0.95, 0)
+		parent.add_child(pad)
 	var floor_body := StaticBody3D.new()
-	floor_body.name = "RingFloor"
+	floor_body.name = "CageFloor"
 	var fcs := CollisionShape3D.new()
 	var fbs := BoxShape3D.new()
-	fbs.size = Vector3(7.0, 0.25, 7.0)
+	fbs.size = Vector3(9.4, 0.25, 9.4)
 	fcs.shape = fbs
 	fcs.position = Vector3(0, -0.125, 0)
 	floor_body.add_child(fcs)
@@ -233,7 +283,7 @@ static func _ring(parent: Node3D) -> void:
 			_box(parent, Vector3(0.5, 0.06, 0.3), Vector3(k, 6.08, 2.5 * s), panel)
 			_box(parent, Vector3(0.3, 0.06, 0.5), Vector3(2.5 * s, 6.08, k), panel)
 	var banner := Label3D.new()
-	banner.text = "ZBOXING  WORLD  CHAMPIONSHIP"
+	banner.text = "ZBOXING  FIGHTING  CHAMPIONSHIP"
 	banner.font_size = 160
 	banner.pixel_size = 0.0065
 	banner.modulate = Color(1.6, 1.2, 0.55)
@@ -272,7 +322,7 @@ static func _crowd(parent: Node3D) -> ShaderMaterial:
 	var xforms: Array[Transform3D] = []
 	var tints: Array[Color] = []
 	for row in 11:
-		var half := 5.0 + row * 0.85
+		var half := 5.6 + row * 0.85
 		var y := FLOOR_Y + 0.5 + row * 0.42
 		var count := int(half * 8.0 / 0.66)
 		for i in count:
@@ -308,6 +358,23 @@ static func _crowd(parent: Node3D) -> ShaderMaterial:
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mmi)
 	return mat
+
+
+## Eight-sided prism with flat faces toward the axes and diagonals, like the fence.
+static func _octagon(parent: Node3D, vertex_r: float, height: float, y: float, mat: Material) -> MeshInstance3D:
+	var cm := CylinderMesh.new()
+	cm.top_radius = vertex_r
+	cm.bottom_radius = vertex_r
+	cm.height = height
+	cm.radial_segments = 8
+	cm.rings = 1
+	var mi := MeshInstance3D.new()
+	mi.mesh = cm
+	mi.position.y = y
+	mi.rotation.y = PI / 8.0
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
 
 
 static func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:

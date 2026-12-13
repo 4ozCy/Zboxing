@@ -1,7 +1,8 @@
 class_name BoxerBody
 extends RefCounted
-## Builds a boxer's segmented body (one Node3D per bone, meshes as children) and turns it
-## into a Jolt ragdoll on knockout.
+## Builds a fighter's segmented body (one Node3D per bone, meshes as children) in MMA kit
+## (4 oz open-finger gloves, board shorts, bare feet) and turns it into a Jolt ragdoll on
+## knockout. Skin uses a shader that draws bruises, swelling and bleeding cuts.
 ##
 ## Segment frames: limbs hang along local -Y from their proximal joint, spine segments
 ## grow along +Y, feet point along -Z. In the rest pose every basis is identity, which is
@@ -17,10 +18,10 @@ const PHYS := {
 	S.HEAD: ["sphere", 0.115, Vector3(0, 0.17, -0.01), 5.5],
 	S.UARM_L: ["capsule", Vector2(0.05, 0.33), Vector3(0, -0.145, 0), 2.4],
 	S.FARM_L: ["capsule", Vector2(0.045, 0.29), Vector3(0, -0.125, 0), 1.5],
-	S.HAND_L: ["sphere", 0.07, Vector3(0, -0.09, 0), 0.7],
+	S.HAND_L: ["sphere", 0.052, Vector3(0, -0.075, 0), 0.7],
 	S.UARM_R: ["capsule", Vector2(0.05, 0.33), Vector3(0, -0.145, 0), 2.4],
 	S.FARM_R: ["capsule", Vector2(0.045, 0.29), Vector3(0, -0.125, 0), 1.5],
-	S.HAND_R: ["sphere", 0.07, Vector3(0, -0.09, 0), 0.7],
+	S.HAND_R: ["sphere", 0.052, Vector3(0, -0.075, 0), 0.7],
 	S.THIGH_L: ["capsule", Vector2(0.08, 0.46), Vector3(0, -0.22, 0), 8.5],
 	S.SHIN_L: ["capsule", Vector2(0.055, 0.45), Vector3(0, -0.215, 0), 4.0],
 	S.FOOT_L: ["box", Vector3(0.1, 0.08, 0.26), Vector3(0, -0.045, -0.055), 1.2],
@@ -56,45 +57,111 @@ const ARMS := [S.UARM_L, S.FARM_L, S.HAND_L, S.UARM_R, S.FARM_R, S.HAND_R]
 const CORE := [S.PELVIS, S.ABDOMEN, S.CHEST, S.HEAD]
 
 
+## Skin: sweat sheen that builds over the fight, bruises that go from red to purple and
+## swell, and cuts that bleed down the face. Marks live in one segment's local space
+## (seg_inv maps world to it), so they stay put as the fighter moves.
+const SKIN_SHADER := """
+shader_type spatial;
+render_mode cull_back, diffuse_burley, specular_schlick_ggx;
+uniform vec3 skin : source_color = vec3(0.6, 0.42, 0.32);
+uniform mat4 seg_inv;
+uniform vec4 marks[8];
+uniform vec4 cuts[4];
+uniform float mark_r = 0.05;
+uniform float sweat = 0.3;
+varying vec3 lp;
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+void vertex() {
+	lp = (seg_inv * (MODEL_MATRIX * vec4(VERTEX, 1.0))).xyz;
+	float sw = 0.0;
+	for (int i = 0; i < 8; i++) {
+		sw += marks[i].w * (1.0 - smoothstep(0.0, mark_r, distance(lp, marks[i].xyz)));
+	}
+	VERTEX += NORMAL * min(sw, 1.0) * mark_r * 0.22;  // swelling
+}
+
+void fragment() {
+	float br = 0.0;
+	for (int i = 0; i < 8; i++) {
+		br += marks[i].w * (1.0 - smoothstep(mark_r * 0.2, mark_r, distance(lp, marks[i].xyz)));
+	}
+	br = clamp(br * (0.7 + 0.6 * vnoise(lp.xy * 95.0 + lp.z * 37.0)), 0.0, 1.0);
+	vec3 bruise = mix(vec3(0.66, 0.22, 0.2), vec3(0.3, 0.11, 0.24), smoothstep(0.35, 0.9, br));
+	vec3 col = mix(skin, skin * bruise * 1.6, br * 0.85);
+	float blood = 0.0;
+	for (int i = 0; i < 4; i++) {
+		float b = cuts[i].w;
+		if (b <= 0.0) {
+			continue;
+		}
+		vec3 d = lp - cuts[i].xyz;
+		float face = step(abs(d.z), 0.05 + 0.5 * max(-d.y, 0.0));  // stay on the cut's side of the head
+		float wob = sin(d.y * 70.0 + float(i) * 3.0) * 0.004;
+		float slit = 1.0 - smoothstep(0.003, 0.011, length(d * vec3(0.8, 2.6, 1.0)));
+		float smear = (1.0 - smoothstep(0.006, 0.028, length(d))) * b;
+		float len = 0.02 + 0.14 * b;
+		float down = clamp(-d.y / len, 0.0, 1.0);
+		float s1 = step(d.y, 0.004) * (1.0 - smoothstep(0.002, 0.0075 - down * 0.0035, abs(d.x + wob)))
+				* (1.0 - smoothstep(0.75, 1.0, down));
+		float down2 = clamp(-d.y / (len * 0.6), 0.0, 1.0);
+		float s2 = step(d.y, 0.0) * (1.0 - smoothstep(0.0015, 0.005, abs(d.x - 0.013 + wob * 0.6)))
+				* (1.0 - smoothstep(0.7, 1.0, down2));
+		blood = max(blood, max(slit, max(smear, max(s1, s2) * b)) * face);
+	}
+	blood = clamp(blood, 0.0, 1.0);
+	ALBEDO = mix(col, vec3(0.26, 0.008, 0.012), blood);
+	ROUGHNESS = mix(mix(0.52, 0.34, sweat), 0.1, blood);
+	SPECULAR = mix(0.45, 0.6, blood);
+	CLEARCOAT = sweat * (1.0 - blood);
+	CLEARCOAT_ROUGHNESS = 0.3;
+	RIM = 0.22;
+	RIM_TINT = 0.45;
+}
+"""
+static var _skin_shader: Shader
+
+
 static func make_materials(team: Color, trim: Color, skin: Color, hair: Color) -> Dictionary:
 	var m := {}
-	var sk := StandardMaterial3D.new()
-	sk.albedo_color = skin
-	sk.roughness = 0.5
-	sk.clearcoat_enabled = true  # sweat sheen
-	sk.clearcoat = 0.3
-	sk.clearcoat_roughness = 0.35
-	sk.rim_enabled = true
-	sk.rim = 0.25
-	sk.rim_tint = 0.4
-	m.skin = sk
+	if _skin_shader == null:
+		_skin_shader = Shader.new()
+		_skin_shader.code = SKIN_SHADER
+	# One material per marked region (each has its own seg_inv and marks), plus plain limbs.
+	var regions := {}
+	for r in [S.HEAD, S.CHEST, S.THIGH_L, S.THIGH_R, -1]:
+		var sm := ShaderMaterial.new()
+		sm.shader = _skin_shader
+		sm.set_shader_parameter("skin", skin)
+		sm.set_shader_parameter("mark_r", {S.HEAD: 0.04, S.CHEST: 0.065}.get(r, 0.055))
+		regions[r] = sm
+	m.skin_regions = regions
+	m.skin = regions[-1]
 	var tr := StandardMaterial3D.new()
 	tr.albedo_color = team
-	tr.roughness = 0.28  # satin trunks
+	tr.roughness = 0.72  # matte board-short fabric
 	tr.rim_enabled = true
-	tr.rim = 0.5
-	tr.rim_tint = 0.7
+	tr.rim = 0.2
+	tr.rim_tint = 0.6
 	m.trunks = tr
 	var tm := StandardMaterial3D.new()
 	tm.albedo_color = trim
-	tm.roughness = 0.3
-	tm.metallic = 0.35
+	tm.roughness = 0.55
 	m.trim = tm
 	var gl := StandardMaterial3D.new()
-	gl.albedo_color = team
-	gl.roughness = 0.22
-	gl.clearcoat_enabled = true  # lacquered leather
-	gl.clearcoat = 1.0
-	gl.clearcoat_roughness = 0.15
+	gl.albedo_color = team.darkened(0.35)
+	gl.roughness = 0.4
+	gl.clearcoat_enabled = true  # worn leather
+	gl.clearcoat = 0.35
+	gl.clearcoat_roughness = 0.4
 	m.glove = gl
-	var wh := StandardMaterial3D.new()
-	wh.albedo_color = Color(0.92, 0.92, 0.9)
-	wh.roughness = 0.7
-	m.white = wh
-	var sh := StandardMaterial3D.new()
-	sh.albedo_color = team.darkened(0.75)
-	sh.roughness = 0.45
-	m.shoe = sh
 	var hr := StandardMaterial3D.new()
 	hr.albedo_color = hair
 	hr.roughness = 0.85
@@ -118,33 +185,35 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 		n.name = Boxer.Seg.keys()[i]
 		rig.add_child(n)
 		segs.append(n)
-	var sk: Material = mats.skin
-	# Pelvis: trunks with waistband.
+	var sk: Material = mats.skin  # arms, shins, feet
+	var sk_head: Material = mats.skin_regions[S.HEAD]
+	var sk_torso: Material = mats.skin_regions[S.CHEST]
+	# Pelvis: shorts with a waistband.
 	var p := segs[S.PELVIS]
 	_add(p, _cyl(0.165, 0.175, 0.22), Vector3(0, 0, 0), mats.trunks, Vector3(1, 1, 0.72))
 	_add(p, _sphere(0.16, 0.2), Vector3(0, -0.08, 0), mats.trunks, Vector3(1, 1, 0.72))
-	_add(p, _cyl(0.169, 0.169, 0.065), Vector3(0, 0.1, 0), mats.trim, Vector3(1, 1, 0.72))
+	_add(p, _cyl(0.169, 0.169, 0.05), Vector3(0, 0.1, 0), mats.trim, Vector3(1, 1, 0.72))
 	# Abdomen.
-	_add(segs[S.ABDOMEN], _capsule(0.13, 0.34), Vector3(0, 0.1, 0), sk, Vector3(1, 1, 0.68))
+	_add(segs[S.ABDOMEN], _capsule(0.13, 0.34), Vector3(0, 0.1, 0), sk_torso, Vector3(1, 1, 0.68))
 	# Chest: V taper, rounded shoulder line, pecs.
 	var c := segs[S.CHEST]
-	_add(c, _cyl(0.178, 0.135, 0.26), Vector3(0, 0.13, 0), sk, Vector3(1, 1, 0.62))
-	_add(c, _sphere(0.18, 0.16), Vector3(0, 0.245, 0), sk, Vector3(1, 1, 0.62))
+	_add(c, _cyl(0.178, 0.135, 0.26), Vector3(0, 0.13, 0), sk_torso, Vector3(1, 1, 0.62))
+	_add(c, _sphere(0.18, 0.16), Vector3(0, 0.245, 0), sk_torso, Vector3(1, 1, 0.62))
 	for sx in [-1.0, 1.0]:
-		_add(c, _sphere(0.075, 0.1), Vector3(0.072 * sx, 0.175, -0.072), sk, Vector3(1.15, 0.85, 0.6))
-		_add(c, _sphere(0.06, 0.12), Vector3(0.1 * sx, 0.285, 0.01), sk, Vector3(1.2, 0.8, 1.0))  # traps
-		_add(c, _sphere(0.07, 0.1), Vector3(0.162 * sx, 0.258, 0.0), sk, Vector3(1.2, 0.85, 0.95))  # shoulder cap
+		_add(c, _sphere(0.075, 0.1), Vector3(0.072 * sx, 0.175, -0.072), sk_torso, Vector3(1.15, 0.85, 0.6))
+		_add(c, _sphere(0.06, 0.12), Vector3(0.1 * sx, 0.285, 0.01), sk_torso, Vector3(1.2, 0.8, 1.0))  # traps
+		_add(c, _sphere(0.07, 0.1), Vector3(0.162 * sx, 0.258, 0.0), sk_torso, Vector3(1.2, 0.85, 0.95))  # shoulder cap
 	# Head: neck, skull, jaw, face, hair, mouthguard.
 	var h := segs[S.HEAD]
-	_add(h, _cyl(0.052, 0.064, 0.14), Vector3(0, 0.05, 0.005), sk)
-	_add(h, _sphere(0.098, 0.235), Vector3(0, 0.17, 0), sk, Vector3(1, 1, 1.08))
-	_add(h, _sphere(0.072, 0.11), Vector3(0, 0.115, -0.035), sk, Vector3(1, 1, 1.1))
-	_add(h, _sphere(0.017, 0.05), Vector3(0, 0.163, -0.104), sk)
-	var brow := _add(h, _capsule(0.016, 0.12), Vector3(0, 0.198, -0.09), sk)
+	_add(h, _cyl(0.052, 0.064, 0.14), Vector3(0, 0.05, 0.005), sk_head)
+	_add(h, _sphere(0.098, 0.235), Vector3(0, 0.17, 0), sk_head, Vector3(1, 1, 1.08))
+	_add(h, _sphere(0.072, 0.11), Vector3(0, 0.115, -0.035), sk_head, Vector3(1, 1, 1.1))
+	_add(h, _sphere(0.017, 0.05), Vector3(0, 0.163, -0.104), sk_head)
+	var brow := _add(h, _capsule(0.016, 0.12), Vector3(0, 0.198, -0.09), sk_head)
 	brow.rotation = Vector3(0, 0, PI / 2)
 	for sx in [-1.0, 1.0]:
 		_add(h, _sphere(0.0125, 0.025), Vector3(0.034 * sx, 0.182, -0.092), mats.eye)
-		_add(h, _sphere(0.025, 0.055), Vector3(0.099 * sx, 0.172, 0.005), sk, Vector3(0.45, 1, 0.9))
+		_add(h, _sphere(0.025, 0.055), Vector3(0.099 * sx, 0.172, 0.005), sk_head, Vector3(0.45, 1, 0.9))
 	_add(h, _sphere(0.102, 0.225), Vector3(0, 0.19, 0.012), mats.hair, Vector3(1, 1, 1.08))
 	_add(h, _box(Vector3(0.05, 0.018, 0.02)), Vector3(0, 0.127, -0.101), mats.guard)
 	for side in 2:
@@ -157,27 +226,38 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 		var fa := segs[S.FARM_L if side == 0 else S.FARM_R]
 		_add(fa, _cyl(0.046, 0.037, 0.25), Vector3(0, -0.125, 0), sk)
 		_add(fa, _sphere(0.045, 0.14), Vector3(0, -0.07, -0.008), sk)
+		# 4 oz MMA glove: padding over the knuckles and back of the hand, fingers and thumb
+		# bare on the palm side, wide wrist strap. Glove -Z is the thumb; the palm faces +X on
+		# the left hand and -X on the right.
 		var hd := segs[S.HAND_L if side == 0 else S.HAND_R]
-		_add(hd, _cyl(0.053, 0.058, 0.085), Vector3(0, -0.01, 0), mats.glove)
-		_add(hd, _cyl(0.0555, 0.0555, 0.024), Vector3(0, 0.012, 0), mats.white)
-		_add(hd, _sphere(0.068, 0.185), Vector3(0, -0.095, 0), mats.glove, Vector3(0.92, 1, 1.12))
-		var thumb := _add(hd, _capsule(0.024, 0.095), Vector3(0.03 * sx, -0.07, -0.06), mats.glove)
-		thumb.rotation = Vector3(-0.45, 0, 0)
+		var palm := 1.0 if side == 0 else -1.0
+		_add(hd, _cyl(0.041, 0.045, 0.062), Vector3(0, -0.004, 0), mats.glove)  # wrist strap
+		_add(hd, _cyl(0.0425, 0.0425, 0.018), Vector3(0, -0.006, 0), mats.trim)
+		_add(hd, _sphere(0.045, 0.105), Vector3(0, -0.07, 0), sk, Vector3(0.85, 1, 1.05))  # fist
+		_add(hd, _sphere(0.05, 0.1), Vector3(-0.014 * palm, -0.077, 0), mats.glove, Vector3(0.8, 1, 1.12))
+		for k in 4:
+			var fg := _add(hd, _capsule(0.0105, 0.046), Vector3(0.03 * palm, -0.1, -0.026 + 0.0175 * k), sk)
+			fg.rotation = Vector3(0, 0, PI / 2)
+		var thumb := _add(hd, _capsule(0.0125, 0.058), Vector3(0.012 * palm, -0.062, -0.046), sk)
+		thumb.rotation = Vector3(-0.5, 0, 0)
+		# Board shorts down to mid-thigh with a side stripe.
 		var th := segs[S.THIGH_L if side == 0 else S.THIGH_R]
-		_add(th, _cyl(0.114, 0.102, 0.25), Vector3(0, -0.09, 0), mats.trunks)
-		_add(th, _cyl(0.103, 0.103, 0.022), Vector3(0, -0.21, 0), mats.trim)
-		_add(th, _cyl(0.088, 0.06, 0.44), Vector3(0, -0.22, 0), sk)
-		_add(th, _sphere(0.065, 0.26), Vector3(0, -0.26, -0.02), sk)
-		_add(th, _sphere(0.054, 0.108), Vector3(0, -0.44, -0.005), sk)
+		var sk_th: Material = mats.skin_regions[S.THIGH_L if side == 0 else S.THIGH_R]
+		_add(th, _cyl(0.118, 0.106, 0.34), Vector3(0, -0.13, 0), mats.trunks)
+		_add(th, _box(Vector3(0.014, 0.33, 0.05)), Vector3(0.108 * sx, -0.13, 0), mats.trim)
+		_add(th, _cyl(0.088, 0.06, 0.44), Vector3(0, -0.22, 0), sk_th)
+		_add(th, _sphere(0.065, 0.26), Vector3(0, -0.26, -0.02), sk_th)
+		_add(th, _sphere(0.054, 0.108), Vector3(0, -0.44, -0.005), sk_th)
+		# Bare feet.
 		var sh := segs[S.SHIN_L if side == 0 else S.SHIN_R]
-		_add(sh, _cyl(0.056, 0.04, 0.42), Vector3(0, -0.21, 0), sk)
+		_add(sh, _cyl(0.056, 0.038, 0.42), Vector3(0, -0.21, 0), sk)
 		_add(sh, _sphere(0.052, 0.2), Vector3(0, -0.13, 0.018), sk)  # calf
-		_add(sh, _cyl(0.048, 0.048, 0.03), Vector3(0, -0.265, 0), mats.white)
-		_add(sh, _cyl(0.05, 0.053, 0.17), Vector3(0, -0.355, 0), mats.shoe)
+		_add(sh, _sphere(0.04, 0.085), Vector3(0, -0.41, 0.004), sk)  # ankle
 		var ft := segs[S.FOOT_L if side == 0 else S.FOOT_R]
-		_add(ft, _box(Vector3(0.1, 0.075, 0.25)), Vector3(0, -0.045, -0.055), mats.shoe)
-		_add(ft, _sphere(0.05, 0.075), Vector3(0, -0.048, -0.172), mats.shoe)
-		_add(ft, _box(Vector3(0.104, 0.016, 0.27)), Vector3(0, -0.08, -0.06), mats.white)
+		var sole := _add(ft, _capsule(0.04, 0.25), Vector3(0, -0.052, -0.062), sk, Vector3(1.2, 1, 0.68))
+		sole.rotation = Vector3(PI / 2, 0, 0)
+		_add(ft, _sphere(0.036, 0.07), Vector3(0, -0.05, 0.03), sk)  # heel
+		_add(ft, _sphere(0.032, 0.04), Vector3(-0.008 * sx, -0.068, -0.172), sk, Vector3(1.55, 0.9, 1.0))  # toes
 	return segs
 
 

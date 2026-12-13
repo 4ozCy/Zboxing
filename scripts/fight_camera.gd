@@ -1,9 +1,10 @@
 class_name FightCamera
 extends Camera3D
 ## Broadcast-style fight camera: behind and to the right of the player, framing both
-## fighters; a crane sweep for the intro; a slow orbit over a knockout. Trauma-based shake.
+## fighters; a crane sweep for the intro; a slow orbit over a knockout; a replay angle
+## driven by the director. Trauma-based shake.
 
-enum Mode { INTRO, FOLLOW, KO }
+enum Mode { INTRO, FOLLOW, KO, REPLAY }
 
 var mode := Mode.INTRO
 var player: Boxer
@@ -21,6 +22,9 @@ var _ko_rad := 2.6
 var _ko_h := 1.35
 var _pos := Vector3(0, 3, 6)
 var _look := Vector3(0, 1.2, 0)
+var _snap := false  # next update cuts straight to the target (replay in and out)
+var replay_pos := Vector3.ZERO
+var replay_look := Vector3.ZERO
 
 
 func _ready() -> void:
@@ -38,6 +42,12 @@ func shake(amount: float) -> void:
 
 func kick(amount: float) -> void:
 	_fov_kick = maxf(_fov_kick, amount)
+
+
+## Hard cut to a director-placed replay angle (replay_pos / replay_look), or back.
+func cut_to(m: Mode) -> void:
+	mode = m
+	_snap = true
 
 
 func start_ko(body: Node3D, winner: Node3D) -> void:
@@ -89,8 +99,19 @@ func update(game_dt: float, real_dt: float) -> void:
 			desired = c + Vector3(cos(_ko_ang) * _ko_rad, _ko_h, sin(_ko_ang) * _ko_rad)
 			look = c + Vector3(0, 0.35, 0)
 			follow_rate = 20.0
-	_pos = _pos.lerp(desired, RigMath.damp(follow_rate, game_dt if mode != Mode.INTRO else real_dt))
-	_look = _look.lerp(look, RigMath.damp(follow_rate * 1.4, game_dt if mode != Mode.INTRO else real_dt))
+		Mode.REPLAY:
+			desired = replay_pos
+			look = replay_look
+	if _snap:
+		_snap = false
+		_pos = desired
+		_look = look
+	elif mode == Mode.REPLAY:
+		_pos = _pos.lerp(desired, RigMath.damp(6.0, real_dt))
+		_look = _look.lerp(look, RigMath.damp(8.0, real_dt))
+	else:
+		_pos = _pos.lerp(desired, RigMath.damp(follow_rate, game_dt if mode != Mode.INTRO else real_dt))
+		_look = _look.lerp(look, RigMath.damp(follow_rate * 1.4, game_dt if mode != Mode.INTRO else real_dt))
 	_trauma = maxf(_trauma - real_dt * 1.6, 0.0)
 	_fov_kick = maxf(_fov_kick - real_dt * 2.5, 0.0)
 	var s := _trauma * _trauma

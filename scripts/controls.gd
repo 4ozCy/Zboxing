@@ -8,10 +8,12 @@ const KEYS := {
 	move_left = [KEY_A, KEY_LEFT], move_right = [KEY_D, KEY_RIGHT],
 	jab = [KEY_J], cross = [KEY_K], hook = [KEY_L], uppercut = [KEY_I],
 	block = [KEY_SPACE], slip_left = [KEY_Q], slip_right = [KEY_E], body = [KEY_F],
+	leg_kick = [KEY_U], high_kick = [KEY_O],
 }
 const PAD_BUTTONS := {
 	jab = JOY_BUTTON_X, cross = JOY_BUTTON_Y, hook = JOY_BUTTON_B, uppercut = JOY_BUTTON_A,
 	block = JOY_BUTTON_RIGHT_SHOULDER, body = JOY_BUTTON_LEFT_SHOULDER,
+	leg_kick = JOY_BUTTON_DPAD_DOWN, high_kick = JOY_BUTTON_DPAD_UP,
 }
 const PAD_AXES := {
 	move_left = [JOY_AXIS_LEFT_X, -1.0], move_right = [JOY_AXIS_LEFT_X, 1.0],

@@ -1,12 +1,12 @@
 class_name VirtualStick
 extends Control
-## Floating thumbstick for the left half of the screen. Presses the move_* actions with
-## analogue strength, so the boxer code sees it like a gamepad stick.
+## Fixed thumbstick in the bottom-left corner. A touch that starts on or near the base
+## grabs it; the knob follows the thumb relative to the fixed base. Presses the move_*
+## actions with analogue strength, so the fighter code sees it like a gamepad stick.
 
 const RADIUS := 95.0
 
 var _finger := -1
-var _origin := Vector2.ZERO
 var _knob := Vector2.ZERO
 var _rest := Vector2.ZERO
 
@@ -15,16 +15,21 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree() and _finger != -1:
+		_finger = -1  # hidden mid-drag: let go, or the move actions stay pressed
+		_knob = Vector2.ZERO
+		_apply()
+
+
 func _input(event: InputEvent) -> void:
 	if not is_visible_in_tree():
 		return
 	if event is InputEventScreenTouch:
 		var st := event as InputEventScreenTouch
-		if st.pressed and _finger == -1 and st.position.x < get_viewport_rect().size.x * 0.42 \
-				and st.position.y > get_viewport_rect().size.y * 0.3:
+		if st.pressed and _finger == -1 and st.position.distance_to(_rest) < RADIUS * 1.6:
 			_finger = st.index
-			_origin = st.position
-			_knob = Vector2.ZERO
+			_knob = (st.position - _rest).limit_length(RADIUS)
 			_apply()
 		elif not st.pressed and st.index == _finger:
 			_finger = -1
@@ -33,7 +38,7 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag:
 		var sd := event as InputEventScreenDrag
 		if sd.index == _finger:
-			_knob = (sd.position - _origin).limit_length(RADIUS)
+			_knob = (sd.position - _rest).limit_length(RADIUS)
 			_apply()
 
 
@@ -55,7 +60,7 @@ func _axis(action: String, amount: float) -> void:
 
 
 func _draw() -> void:
-	var o := _origin if _finger != -1 else _rest
+	var o := _rest
 	draw_circle(o, RADIUS, Color(1, 1, 1, 0.08))
 	draw_arc(o, RADIUS, 0.0, TAU, 48, Color(1, 1, 1, 0.35), 3.0, true)
 	draw_circle(o + _knob, 42.0, Color(1, 1, 1, 0.35 if _finger != -1 else 0.2))

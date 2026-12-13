@@ -1,8 +1,9 @@
 extends Node
 ## Runtime harness inside the real game process (the godot-interactive fallback when no
 ## godot_runtime_* tools exist). Started from user args:
-##   --selftest      headless assertions over animation, hits, defence, footwork, AI and
-##                   the knockout ragdoll; exits 0 on pass, 1 on any failure.
+##   --selftest      headless assertions over animation, strikes, kicks, damage marks,
+##                   defence, footwork, AI, the knockout ragdoll and its replay; exits 0 on
+##                   pass, 1 on any failure.
 ##   --shots=<dir>   scripted fight that saves deterministic screenshots into <dir>.
 ## Run with --fixed-fps 60 so every frame is exactly one physics tick.
 
@@ -127,6 +128,61 @@ func _run_selftest() -> void:
 		var ok: bool = hit.size() == 1 and hit[0].zone == t[3]
 		_check("punch lands: " + nm, ok, ("zone %s dmg %.1f cpu hp %.1f" % [hit[0].zone, hit[0].damage, c.health]) if hit.size() > 0 else "no contact")
 
+	# Kicks connect at kicking range, on the zone they aim for.
+	for t in [[Boxer.Punch.LEG_KICK, 1.0, false, "leg"], [Boxer.Punch.HIGH_KICK, 1.0, false, "head"],
+			[Boxer.Punch.HIGH_KICK, 1.0, true, "body"]]:
+		_fight_setup(t[1])
+		await _frames(20)
+		p.queue_punch(t[0], t[2])
+		var kick_ok := true
+		for f in 60:
+			await _frames(1)
+			kick_ok = kick_ok and _rig_errors(p).limb < 0.004
+		var hit := _landed.filter(func(i: Dictionary) -> bool: return i.attacker == p)
+		var ok: bool = hit.size() == 1 and hit[0].zone == t[3] and hit[0].kick
+		_check("kick lands: %s%s" % [Boxer.PUNCHES[t[0]].name, " to body" if t[2] else ""], ok,
+				("zone %s dmg %.1f" % [hit[0].zone, hit[0].damage]) if hit.size() > 0 else "no contact")
+		_check("kick: leg IK stays valid through the kick (%s)" % Boxer.PUNCHES[t[0]].name, kick_ok)
+		_check("kick: fighter is back on both feet after it", not p.is_kicking() and p._foot_pos[1].y < 0.02,
+				"foot y %.3f" % p._foot_pos[1].y)
+	# Leg kicks add up: a damaged lead leg slows the fighter down.
+	var travel := []
+	for dmg in [0.0, 100.0]:
+		_fight_setup(1.2)
+		await _frames(10)
+		c.leg_damage = dmg
+		var start := c.position
+		c.move_input = Vector2(0, -1)
+		await _frames(50)
+		c.move_input = Vector2.ZERO
+		travel.append(c.position.distance_to(start))
+	_check("kick: leg damage makes the fighter limp (slower)", travel[1] < travel[0] * 0.75,
+			"%.2f m fresh vs %.2f m hurt" % [travel[0], travel[1]])
+
+	# Damage shows: bruises swell where shots land, swollen brows cut and bleed.
+	_fight_setup(0.95)
+	await _frames(20)
+	p.queue_punch(Boxer.Punch.CROSS)
+	await _frames(45)
+	var hm: Array = c.marks[S.HEAD]
+	var uploaded: PackedVector4Array = c.skin_mats[S.HEAD].get_shader_parameter("marks")
+	_check("bruise: a head shot leaves a mark on the face", hm.size() >= 1 and uploaded.size() == 8 and uploaded[0].w > 0.0,
+			"%d marks" % hm.size())
+	var brow := c.head_center() + (p.head_center() - c.head_center()).normalized() * 0.1 + Vector3.UP * 0.04
+	c._mark(S.HEAD, brow, 0.8)
+	for i in 12:
+		if c.is_bleeding():
+			break
+		c._maybe_cut(brow, 9.0, true)
+	var bleed0: float = c.cuts[0].w if c.is_bleeding() else 0.0
+	await _frames(90)
+	_check("cut: a swollen brow splits under heavy shots", c.is_bleeding())
+	_check("cut: an open cut keeps bleeding", c.is_bleeding() and c.cuts[0].w > bleed0, "bleed %.2f -> %.2f" % [bleed0, c.cuts[0].w if c.is_bleeding() else 0.0])
+	var decals0 := main.find_children("*", "Decal", false, false).size()
+	p.queue_punch(Boxer.Punch.CROSS)
+	await _frames(45)
+	_check("blood: a shot on a cut spatters the canvas", main.find_children("*", "Decal", false, false).size() > decals0)
+
 	# Range: a jab from too far whiffs and costs recovery time.
 	_fight_setup(1.75)
 	await _frames(20)
@@ -214,13 +270,15 @@ func _run_selftest() -> void:
 		got_rocked = got_rocked or c.is_rocked()
 	_check("rocked: heavy combo staggers the opponent", got_rocked, "stun hp %.1f" % c.health)
 
-	# Ring: walls hold.
+	# Cage: the octagon fence holds on every face, including the diagonals.
 	_fight_setup(1.0)
 	p.move_input = Vector2(1, -1)
 	await _frames(300)
-	var lim: float = Arena.RING_INNER
-	_check("ring: fighters stay inside the ropes", absf(p.position.x) <= lim and absf(p.position.z) <= lim,
-			"%s" % p.position)
+	var reach := -99.0
+	for k in 8:
+		reach = maxf(reach, p.position.dot(Arena.face_normal(k)))
+	_check("cage: fighters stay inside the octagon", reach <= Arena.FIGHT_LIMIT + 0.01 and reach > Arena.FIGHT_LIMIT - 0.05,
+			"%s, %.2f from centre per face" % [p.position, reach])
 	p.move_input = Vector2.ZERO
 
 	# AI vs AI for 40 s of game time.
@@ -248,6 +306,8 @@ func _run_selftest() -> void:
 			"landed p %d c %d, thrown p %d c %d, blocked %d, hp %.0f/%.0f after %.1f s" % [by_p, by_c,
 			main.stats.thrown[0] - thrown0[0], main.stats.thrown[1] - thrown0[1], blocks, p.health, c.health, frames_run / 60.0])
 	_check("ai: defends sometimes", blocks >= 1, "%d blocked" % blocks)
+	var kicks := _landed.filter(func(i: Dictionary) -> bool: return i.get("kick", false)).size()
+	_check("ai: mixes kicks into its combos", kicks >= 1, "%d kicks connected" % kicks)
 	_check("ai: no NaN and legs stay valid over a long fight", not nan and worst_knee)
 	main.player_brain = null
 	main.brain.enabled = false
@@ -301,6 +361,26 @@ func _run_selftest() -> void:
 		_check("ko: camera keeps clear of both fighters", cam_clear > 1.2, "closest %.2f m" % cam_clear)
 		_check("ko: winner never blocks the knockdown shot", blocked == 0, "%d blocked frames" % blocked)
 
+		# Replay: plays the recorded blow back in slow motion, then puts the bones back.
+		var settled := c.segs[S.HEAD].global_position
+		main.phase = main.Phase.KO
+		main.start_replay()
+		await _frames(1)
+		_check("replay: starts after the knockout", main.phase == main.Phase.REPLAY)
+		var standing := c.segs[S.HEAD].global_position.y
+		var rclear := 99.0
+		var rframes := 0
+		while main.phase == main.Phase.REPLAY and rframes < 900:
+			await _frames(1)
+			rframes += 1
+			var cp: Vector3 = main.cam.global_position
+			rclear = minf(rclear, minf(cp.distance_to(c.segs[S.HEAD].global_position), cp.distance_to(p.segs[S.HEAD].global_position)))
+		_check("replay: shows the fighter on their feet before the blow", standing > 1.3, "head y %.2f" % standing)
+		_check("replay: ends by itself", main.phase != main.Phase.REPLAY, "%d frames" % rframes)
+		_check("replay: bones go back to the live ragdoll", c.segs[S.HEAD].global_position.distance_to(settled) < 0.02,
+				"off by %.3f m" % c.segs[S.HEAD].global_position.distance_to(settled))
+		_check("replay: camera keeps clear of both fighters", rclear > 1.2, "closest %.2f m" % rclear)
+
 	print("\nSELFTEST  %d passed, %d failed" % [_passes, _fails.size()])
 	for f in _fails:
 		print("  - ", f)
@@ -330,13 +410,14 @@ func _rig_errors(b: Boxer) -> Dictionary:
 		var an := b.segs[S.FOOT_L + o].global_position
 		worst = maxf(worst, absf(hip.distance_to(kn) - Boxer.THIGH))
 		worst = maxf(worst, absf(kn.distance_to(an) - Boxer.SHIN))
-		# Knee must sit in front of the hip-ankle line, toward the toes.
+		# Knee must sit in front of the hip-ankle line, toward the toes (a kicking leg turns
+		# over on purpose, so it is exempt while the kick runs).
 		var toe := -b.segs[S.FOOT_L + o].global_basis.z
 		toe.y = 0.0
 		var mid := (hip + an) * 0.5
 		var bend := (kn - mid)
 		bend.y = 0.0
-		if bend.length() > 0.01 and bend.normalized().dot(toe.normalized()) < -0.2:
+		if not (side == 1 and b.is_kicking()) and bend.length() > 0.01 and bend.normalized().dot(toe.normalized()) < -0.2:
 			knee_ok = false
 			kd = "side %d knee points backward" % side
 		# Elbow: forearm folds toward the front of the upper arm (its -Z).
@@ -408,40 +489,60 @@ func _run_shots() -> void:
 	await _frames(1)
 	await _shot("04_cross_impact")
 	await _frames(40)
-	c.block_input = true
-	await _frames(12)
-	p.queue_punch(Boxer.Punch.HOOK)
-	await _frames(13)
-	await _shot("05_hook_into_block")
-	c.block_input = false
-	await _frames(40)
-	main.place(Vector3(0.05, 0, 0.36), Vector3(0, 0, -0.36))
+	main.place(Vector3(0.1, 0, 0.5), Vector3(0, 0, -0.5))
 	await _frames(20)
-	c.queue_punch(Boxer.Punch.UPPERCUT)
-	await _frames(14)
-	await _shot("06_cpu_uppercut")
+	_landed.clear()
+	p.queue_punch(Boxer.Punch.LEG_KICK)
+	while _landed.is_empty():
+		await _frames(1)
+	await _shot("05_leg_kick")
 	await _frames(40)
-	main.place(Vector3(0.1, 0, 0.47), Vector3(0, 0, -0.47))
+	main.place(Vector3(0.1, 0, 0.5), Vector3(0, 0, -0.5))
 	await _frames(20)
-	c.queue_punch(Boxer.Punch.CROSS)
-	await _frames(2)
-	p.request_slip(-1.0)
-	await _frames(9)
-	await _shot("07_slip_cross")
+	_landed.clear()
+	c.queue_punch(Boxer.Punch.HIGH_KICK)
+	while _landed.is_empty():
+		await _frames(1)
+	await _shot("06_head_kick")
 	await _frames(40)
+	# Face damage close-up: bruised brow and cheek, a cut over the eye bleeding down.
 	main.hud.set_touch_visible(false)
+	main.place(Vector3(0.1, 0, 0.6), Vector3(0, 0, -0.6))
+	await _frames(20)
+	var hx := c.segs[S.HEAD].global_transform
+	for m in [[Vector3(0.045, 0.205, -0.1), 0.9], [Vector3(-0.055, 0.15, -0.09), 0.75], [Vector3(0.0, 0.16, -0.115), 0.5]]:
+		c._mark(S.HEAD, hx * m[0], m[1])
+	for i in 12:
+		if c.is_bleeding():
+			break
+		c._maybe_cut(hx * Vector3(0.045, 0.205, -0.1), 9.0, true)
+	if c.is_bleeding():
+		c.cuts[0].w = 0.95
+		c._marks_dirty = true
+	var face := c.head_center()
+	main.cam.replay_pos = face + c.global_basis * Vector3(0.35, 0.05, -0.75)
+	main.cam.replay_look = face
+	main.cam.cut_to(FightCamera.Mode.REPLAY)
+	await _frames(3)
+	await _shot("07_face_damage")
+	main.cam.mode = FightCamera.Mode.FOLLOW
+	await _frames(30)
 	main.place(Vector3(0.1, 0, 0.47), Vector3(0, 0, -0.47))
 	await _frames(20)
 	c.health = 4.0
 	p.queue_punch(Boxer.Punch.HOOK)
 	while c.state != Boxer.State.KO:
 		await _frames(1)
-	await _frames(3)
+	await _frames(10)
 	await _shot("08_ko_impact")
-	await _frames(30)
+	await _frames(40)
 	await _shot("09_ko_falling")
-	await _frames(90)
-	await _shot("10_ko_down")
-	await _frames(260)
+	while main.phase != main.Phase.REPLAY:
+		await _frames(1)
+	await _frames(70)
+	await _shot("10_replay")
+	while main.phase != main.Phase.OVER:
+		await _frames(1)
+	await _frames(40)
 	await _shot("11_result")
 	get_tree().quit(0)

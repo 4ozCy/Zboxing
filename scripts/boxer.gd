@@ -1,10 +1,12 @@
 class_name Boxer
 extends Node3D
-## A procedurally animated boxer.
+## A procedurally animated MMA fighter (the class keeps its original name).
 ##
-## Each physics tick: tick_logic() moves the root and advances punches, tick_pose() plants
+## Each physics tick: tick_logic() moves the root and advances strikes, tick_pose() plants
 ## feet, integrates hit springs and solves the full-body pose (IK arms and legs on a
-## twisting spine), and tick_hits() tests the punching glove against the opponent.
+## twisting spine), and tick_hits() tests the striking glove or shin against the opponent.
+## Damage leaves marks: bruises and swelling where hits land, cuts that bleed, and leg
+## damage that slows the fighter down.
 ## Controllers (player input or AIBrain) only write move_input / block_input and call
 ## queue_punch() / request_slip().
 
@@ -16,19 +18,20 @@ signal rocked(boxer: Boxer)
 enum Seg { PELVIS, ABDOMEN, CHEST, HEAD, UARM_L, FARM_L, HAND_L, UARM_R, FARM_R, HAND_R,
 		THIGH_L, SHIN_L, FOOT_L, THIGH_R, SHIN_R, FOOT_R }
 const SEG_COUNT := 16
-enum Punch { NONE = -1, JAB, CROSS, HOOK, UPPERCUT }
+enum Punch { NONE = -1, JAB, CROSS, HOOK, UPPERCUT, LEG_KICK, HIGH_KICK }
 enum State { ACTIVE, KO, WIN }
 
 const THIGH := 0.44
 const SHIN := 0.43
 const UARM := 0.29
 const FARM := 0.255
-const GLOVE_OFFSET := 0.09
+const GLOVE_OFFSET := 0.075  # wrist to the centre of a 4 oz MMA glove
 const ANKLE_H := 0.085
 const BALL_FWD := 0.13
 const STANCE_YAW := -0.5
 const STAND_H := 0.95
-const FIST_R := 0.065
+const FIST_R := 0.055
+const LEG_R := 0.06
 const HEAD_R := 0.115
 const TORSO_R := 0.15
 const ROCK_STUN := 16.0  # head damage within a couple of seconds that staggers
@@ -54,6 +57,14 @@ const PUNCHES := {
 		dmg = 8.5, force = 13.0, stam = 10.0, twist = 0.5, hip = 0.35, lean = -0.04, dip = 0.08, shift = 0.5,
 		path = 2, pole = Vector3(0.25, -1.0, -0.25), thumb = Vector3(1.0, 0.0, 0.3),
 		windup = Vector3(0.03, -0.24, 0.02)},
+	# Rear-leg roundhouse kicks. HIGH_KICK goes to the head, or to the ribs when thrown as a
+	# body shot. Twist/hip turn the hips over, lean < 0 leans away as a counterweight.
+	Punch.LEG_KICK: {name = "LEG KICK", lead = false, kick = true, dur = 0.56, a = 0.3, b = 0.52, c = 0.62,
+		dmg = 3.5, force = 8.0, stam = 9.0, twist = 0.3, hip = 0.85, lean = -0.08, dip = 0.03, shift = 0.6,
+		path = 3},
+	Punch.HIGH_KICK: {name = "HEAD KICK", lead = false, kick = true, dur = 0.72, a = 0.32, b = 0.54, c = 0.63,
+		dmg = 12.0, force = 18.0, stam = 15.0, twist = 0.45, hip = 1.2, lean = -0.3, dip = 0.0, shift = 0.7,
+		path = 3},
 }
 
 # Glove targets relative to the neck base (rig axes), index 0 = left/lead, 1 = right/rear.
@@ -100,6 +111,16 @@ var _whoosh_done := false
 var _queued := Punch.NONE
 var _queued_body := false
 var _queue_time := 0.0
+var _is_kick := false
+var leg_damage := 0.0  # 0..100 from leg kicks: slows footwork and makes the fighter limp
+
+# Damage marks per region, in that segment's local space: Vector4(pos, amount 0..1).
+var marks := {Seg.HEAD: [], Seg.CHEST: [], Seg.THIGH_L: [], Seg.THIGH_R: []}
+var cuts: Array = []  # head cuts: Vector4(pos, bleed 0..1)
+var skin_mats := {}  # region seg -> ShaderMaterial; -1 = unmarked limbs
+var _marks_dirty := true
+var _fight_time := 0.0
+var _rng := RandomNumberGenerator.new()
 
 var _vel := Vector3.ZERO
 var _push := Vector3.ZERO
@@ -142,7 +163,10 @@ func setup(name_: String, team: Color, trim: Color, skin: Color, hair: Color) ->
 	rig = Node3D.new()
 	rig.name = "Rig"
 	add_child(rig)
-	segs = BoxerBody.build(rig, BoxerBody.make_materials(team, trim, skin, hair))
+	var mats := BoxerBody.make_materials(team, trim, skin, hair)
+	skin_mats = mats.skin_regions
+	segs = BoxerBody.build(rig, mats)
+	_rng.seed = hash(name_)
 	_xf.resize(SEG_COUNT)
 	_prev_global.resize(SEG_COUNT)
 
@@ -171,6 +195,13 @@ func reset_state() -> void:
 	_rocked_t = 0.0
 	_rocked_amt = 0.0
 	_win_amt = 0.0
+	leg_damage = 0.0
+	_is_kick = false
+	for k in marks:
+		marks[k] = []
+	cuts = []
+	_marks_dirty = true
+	_fight_time = 0.0
 	for s in [_spr_head, _spr_chest, _spr_pelvis]:
 		s.x = Vector3.ZERO
 		s.v = Vector3.ZERO
@@ -246,7 +277,11 @@ func body_target() -> Vector3:
 
 
 func glove_center(side: int) -> Vector3:
-	return segs[Seg.HAND_L + side * 3].global_transform * Vector3(0, -0.09, 0)
+	return segs[Seg.HAND_L + side * 3].global_transform * Vector3(0, -0.075, 0)
+
+
+func is_kicking() -> bool:
+	return punch != Punch.NONE and _is_kick
 
 
 func pelvis_world() -> Vector3:
@@ -327,44 +362,32 @@ func tick_hits() -> void:
 	var p := punch_progress()
 	if p < _pd.a or p > _pd.c:
 		return
-	var side := 0 if _pd.lead else 1
-	var fist := glove_center(side)
 	var foe := opponent
 	var zone := ""
-	# The defender's gloves and forearms only stop punches while they are blocking.
-	var guard := foe._block_amt
-	if guard > 0.05:
-		for s in 2:
-			var gr := 0.1 * guard
-			if fist.distance_to(foe.glove_center(s)) < FIST_R + gr:
-				zone = "guard"
-			# Upper forearm only: the elbows leave the side of the ribs open to hooks.
-			var fa1 := foe.segs[Seg.HAND_L + s * 3].global_position
-			var fa0 := foe.segs[Seg.FARM_L + s * 3].global_position.lerp(fa1, 0.4)
-			if _seg_dist(fist, fa0, fa1) < FIST_R + 0.06 * guard:
-				zone = "guard"
-	# A punch scores only where it was aimed: a head shot that brushes the chest on its way
-	# up slides off rather than counting as a body shot.
-	if zone == "" and not _p_body:
-		if fist.distance_to(foe.head_center()) < FIST_R + HEAD_R:
-			zone = "head"
-	elif zone == "":
-		var t0 := foe.segs[Seg.ABDOMEN].global_transform * Vector3(0, 0.05, 0)
-		var t1 := foe.segs[Seg.CHEST].global_transform * Vector3(0, 0.12, 0)  # top = neck base
-		if _seg_dist(fist, t0, t1) < FIST_R + TORSO_R:
-			zone = "body"
+	var pt := Vector3.ZERO
+	for sp in _strike_points():
+		zone = _zone_at(sp, LEG_R if _is_kick else FIST_R, foe)
+		if zone != "":
+			pt = sp
+			break
 	if zone == "":
 		return
 	_hit_done = true
 	_contact = true
-	_contact_local = to_local(fist)
+	# Punches freeze the glove on contact, kicks freeze the ankle (the shin stays on target).
+	_contact_local = to_local(segs[Seg.FOOT_R].global_position if _is_kick else pt)
 	if p < _pd.b:
-		punch_t = _pd.b * punch_dur  # the glove stops on contact
-	var dir := (fist - segs[Seg.UARM_L + side * 3].global_position)
-	dir.y *= 0.5
-	if punch == Punch.UPPERCUT:
-		dir.y = absf(dir.y) + 0.35
-	dir = dir.normalized()
+		punch_t = _pd.b * punch_dur
+	var dir: Vector3
+	if _is_kick:  # a roundhouse drives across and in, from the kicking side
+		dir = (global_basis * Vector3(-0.75, 0.12 if punch == Punch.HIGH_KICK and not _p_body else 0.0, -0.65)).normalized()
+	else:
+		var side := 0 if _pd.lead else 1
+		dir = (pt - segs[Seg.UARM_L + side * 3].global_position)
+		dir.y *= 0.5
+		if punch == Punch.UPPERCUT:
+			dir.y = absf(dir.y) + 0.35
+		dir = dir.normalized()
 	var counter: bool = foe.punch != Punch.NONE and foe.punch_progress() < foe._pd.c
 	var tired := 0.65 + 0.35 * clampf(stamina / 60.0, 0.0, 1.0)
 	var dmg: float = _pd.dmg * power_mult * tired
@@ -372,10 +395,55 @@ func tick_hits() -> void:
 	if counter:
 		dmg *= 1.35
 		force *= 1.25
-	var info := {attacker = self, victim = foe, punch = punch, name = _pd.name, zone = zone,
-		blocked = zone == "guard", counter = counter, damage = dmg, force = force, point = fist, dir = dir}
+	var info := {attacker = self, victim = foe, punch = punch, name = strike_name(), zone = zone,
+		blocked = zone == "guard", counter = counter, damage = dmg, force = force, point = pt, dir = dir,
+		kick = _is_kick}
 	foe.receive_hit(info)
 	punch_landed.emit(self, foe, info)
+
+
+func strike_name() -> String:
+	if punch == Punch.HIGH_KICK and _p_body:
+		return "BODY KICK"
+	return _pd.get("name", "")
+
+
+## World points that can land: the glove centre, or samples down the shin to the instep.
+func _strike_points() -> Array[Vector3]:
+	if not _is_kick:
+		return [glove_center(0 if _pd.lead else 1)]
+	var knee := segs[Seg.SHIN_R].global_position
+	var ankle := segs[Seg.FOOT_R].global_position
+	return [knee.lerp(ankle, 0.35), knee.lerp(ankle, 0.6), knee.lerp(ankle, 0.85), ankle,
+		segs[Seg.FOOT_R].global_transform * Vector3(0, -0.04, -0.13)]
+
+
+func _zone_at(pt: Vector3, r: float, foe: Boxer) -> String:
+	if punch == Punch.LEG_KICK:  # the guard can't stop a low kick; the thighs are the target
+		for s in 2:
+			var hip := foe.segs[Seg.THIGH_L + s * 3].global_position
+			var knee := foe.segs[Seg.SHIN_L + s * 3].global_position
+			if _seg_dist(pt, hip.lerp(knee, 0.2), knee) < r + 0.085:
+				return "leg"
+		return ""
+	# The defender's gloves and forearms only stop strikes while they are blocking.
+	var guard := foe._block_amt
+	if guard > 0.05:
+		for s in 2:
+			if pt.distance_to(foe.glove_center(s)) < r + 0.09 * guard:
+				return "guard"
+			# Upper forearm only: the elbows leave the side of the ribs open to hooks.
+			var fa1 := foe.segs[Seg.HAND_L + s * 3].global_position
+			var fa0 := foe.segs[Seg.FARM_L + s * 3].global_position.lerp(fa1, 0.4)
+			if _seg_dist(pt, fa0, fa1) < r + 0.06 * guard:
+				return "guard"
+	# A strike scores only where it was aimed: a head shot that brushes the chest on its way
+	# up slides off rather than counting as a body shot.
+	if not _p_body:
+		return "head" if pt.distance_to(foe.head_center()) < r + HEAD_R else ""
+	var t0 := foe.segs[Seg.ABDOMEN].global_transform * Vector3(0, 0.05, 0)
+	var t1 := foe.segs[Seg.CHEST].global_transform * Vector3(0, 0.12, 0)  # top = neck base
+	return "body" if _seg_dist(pt, t0, t1) < r + TORSO_R else ""
 
 
 # ---------------------------------------------------------------------------- hits
@@ -388,7 +456,7 @@ func receive_hit(info: Dictionary) -> void:
 	var d: Vector3 = global_basis.inverse() * info.dir  # rig space
 	var power := clampf(f / 13.0, 0.0, 1.6)
 	if info.zone == "guard":
-		dmg *= 0.12
+		dmg *= 0.25 if info.get("kick", false) else 0.12  # a blocked kick still hurts the arms
 		stamina = maxf(stamina - 2.0 - f * 0.15, 0.0)
 		_spr_head.kick(Vector3(d.z * 1.2, -d.x * 0.8, 0.0) * power)
 		_spr_chest.kick(Vector3(d.z * 0.8, 0.0, -d.x * 0.4) * power)
@@ -399,6 +467,7 @@ func receive_hit(info: Dictionary) -> void:
 	if _rocked_t > 0.0:
 		dmg *= 1.2
 	info.damage = dmg
+	var pt: Vector3 = info.point
 	if info.zone == "head":
 		health -= dmg
 		_stun += dmg
@@ -406,6 +475,25 @@ func receive_hit(info: Dictionary) -> void:
 		_spr_head.kick(Vector3(d.z * k + d.y * k * 0.9, -d.x * k * 1.2, -d.x * k * 0.7))
 		_spr_chest.kick(Vector3(d.z * f * 0.18, -d.x * f * 0.15, -d.x * f * 0.1))
 		_spr_pelvis.kick(Vector3(d.x, 0.0, d.z) * f * 0.03)
+		_mark(Seg.HEAD, pt, dmg * 0.055)
+		_maybe_cut(pt, dmg, bool(info.counter))
+	elif info.zone == "leg":
+		health -= dmg
+		leg_damage = minf(leg_damage + dmg * 3.2, 100.0)
+		stamina = maxf(stamina - f * 0.5, 0.0)
+		# The leg buckles and the lead foot gets swept off its spot.
+		_spr_pelvis.kick(Vector3(d.x * 0.25, -0.55, d.z * 0.2) * power)
+		_spr_chest.kick(Vector3(0.0, -d.x * f * 0.05, d.x * f * 0.07))
+		if _step_t[0] < 0.0:
+			_foot_pos[0] += _flat(info.dir) * 0.06 * power
+		var hit_thigh := Seg.THIGH_L
+		var best := 99.0
+		for s in [Seg.THIGH_L, Seg.THIGH_R]:
+			var dd := pt.distance_to(segs[s].global_position.lerp(segs[s + 1].global_position, 0.6))
+			if dd < best:
+				best = dd
+				hit_thigh = s
+		_mark(hit_thigh, pt, dmg * 0.09)
 	else:
 		health -= dmg * 0.7
 		stamina = maxf(stamina - f * 1.4, 0.0)
@@ -413,9 +501,11 @@ func receive_hit(info: Dictionary) -> void:
 		_spr_chest.kick(Vector3(-f * 0.32, -d.x * f * 0.2, -d.x * f * 0.15))
 		_spr_head.kick(Vector3(-f * 0.25, 0.0, 0.0))
 		_spr_pelvis.kick(Vector3(d.x * 0.5, -0.4, d.z) * f * 0.035)
+		_mark(Seg.CHEST, pt, dmg * 0.06)
 	_push += _flat(info.dir) * (0.1 + 0.05 * f)  # the head snaps; the feet barely move
 	if punch != Punch.NONE and (f >= 9.0 or info.counter):
 		punch = Punch.NONE  # big shots interrupt
+		_is_kick = false
 	_hurt_t = maxf(_hurt_t, 0.08 + 0.012 * f)
 	if health <= 0.0:
 		health = 0.0
@@ -426,14 +516,112 @@ func receive_hit(info: Dictionary) -> void:
 		rocked.emit(self)
 
 
+# ---------------------------------------------------------------------------- damage marks
+
+## Surface ellipsoids (centre, radii) in each region's segment space, for placing marks.
+const REGION_SURF := {
+	Seg.HEAD: [Vector3(0, 0.17, -0.01), Vector3(0.098, 0.117, 0.106)],
+	Seg.CHEST: [Vector3(0, 0.08, 0.0), Vector3(0.17, 0.24, 0.11)],
+	Seg.THIGH_L: [Vector3(0, -0.36, 0), Vector3(0.085, 0.09, 0.085)],
+	Seg.THIGH_R: [Vector3(0, -0.36, 0), Vector3(0.085, 0.09, 0.085)],
+}
+
+
+## Bruises where hits land: nearby hits deepen one mark, new spots start their own.
+func _mark(region: int, world_pt: Vector3, amount: float) -> Vector3:
+	var surf: Array = REGION_SURF[region]
+	var local := segs[region].global_transform.affine_inverse() * world_pt
+	var dirv := (local - (surf[0] as Vector3)) / (surf[1] as Vector3)
+	if dirv.length_squared() < 1e-6:
+		dirv = Vector3.FORWARD
+	var pos: Vector3 = (surf[0] as Vector3) + dirv.normalized() * (surf[1] as Vector3)
+	if region == Seg.THIGH_L or region == Seg.THIGH_R:
+		pos.y = minf(pos.y, -0.33)  # outer thigh, just below the shorts
+	var list: Array = marks[region]
+	for i in list.size():
+		var m: Vector4 = list[i]
+		if Vector3(m.x, m.y, m.z).distance_to(pos) < 0.045:
+			m.w = minf(m.w + amount, 1.0)
+			list[i] = m
+			_marks_dirty = true
+			return Vector3(m.x, m.y, m.z)
+	if list.size() >= 8:
+		list.pop_front()
+	list.append(Vector4(pos.x, pos.y, pos.z, minf(amount, 1.0)))
+	_marks_dirty = true
+	return pos
+
+
+## Heavy shots on swollen skin split it: eyebrows and cheekbones cut and bleed.
+func _maybe_cut(world_pt: Vector3, dmg: float, counter: bool) -> void:
+	var local := segs[Seg.HEAD].global_transform.affine_inverse() * world_pt
+	for i in cuts.size():
+		var c: Vector4 = cuts[i]
+		if Vector3(c.x, c.y, c.z).distance_to(local) < 0.07:
+			c.w = minf(c.w + 0.25, 1.0)  # an open cut reopens and bleeds harder
+			cuts[i] = c
+			_marks_dirty = true
+			return
+	if cuts.size() >= 3 or dmg < 5.5:
+		return
+	var swelling := 0.0
+	for m in marks[Seg.HEAD]:
+		if Vector3(m.x, m.y, m.z).distance_to(local) < 0.08:
+			swelling = maxf(swelling, m.w)
+	if swelling > 0.4 and _rng.randf() < 0.35 + swelling * 0.4 + (0.2 if counter else 0.0):
+		var pos := _mark(Seg.HEAD, world_pt, 0.0)
+		cuts.append(Vector4(pos.x, pos.y, pos.z, 0.25))
+		_marks_dirty = true
+
+
+func is_bleeding() -> bool:
+	return not cuts.is_empty()
+
+
+## Pushes marks and segment frames to the skin shaders; cuts keep bleeding over time.
+## Called every rendered frame (also while ragdolled, the head keeps moving).
+func update_skin(dt: float) -> void:
+	if state == State.ACTIVE and not locked:
+		_fight_time += dt
+	for i in cuts.size():
+		var c: Vector4 = cuts[i]
+		if c.w < 1.0:
+			c.w = minf(c.w + dt * 0.06, 1.0)
+			cuts[i] = c
+			_marks_dirty = true
+	var sweat := 0.25 + 0.5 * clampf(_fight_time / 70.0, 0.0, 1.0)
+	for region in skin_mats:
+		var mat: ShaderMaterial = skin_mats[region]
+		if region >= 0:
+			mat.set_shader_parameter("seg_inv", Projection(segs[region].global_transform.affine_inverse()))
+		mat.set_shader_parameter("sweat", sweat)
+	if not _marks_dirty:
+		return
+	_marks_dirty = false
+	for region in marks:
+		var arr := PackedVector4Array()
+		arr.resize(8)
+		var list: Array = marks[region]
+		for i in list.size():
+			arr[i] = list[i]
+		(skin_mats[region] as ShaderMaterial).set_shader_parameter("marks", arr)
+	var carr := PackedVector4Array()
+	carr.resize(4)
+	for i in cuts.size():
+		carr[i] = cuts[i]
+	(skin_mats[Seg.HEAD] as ShaderMaterial).set_shader_parameter("cuts", carr)
+
+
 func knock_out(info: Dictionary) -> void:
 	if state == State.KO:
 		return
 	state = State.KO
 	punch = Punch.NONE
+	_is_kick = false
 	ragdoll = BoxerBody.make_ragdoll(self, segs, _prev_global, _last_dt)
 	var dir: Vector3 = info.get("dir", -global_basis.z)
-	var hit_seg := Seg.HEAD if info.get("zone", "head") == "head" else Seg.CHEST
+	var zone: String = info.get("zone", "head")
+	var hit_seg := Seg.HEAD if zone == "head" else (Seg.THIGH_L if zone == "leg" else Seg.CHEST)
 	var hb := ragdoll[hit_seg]
 	var point: Vector3 = info.get("point", hb.global_position)
 	var j := 9.0 + 1.1 * float(info.get("force", 10.0))
@@ -449,9 +637,10 @@ func _update_movement(dt: float) -> void:
 	var fwd := _to_foe()
 	var right := fwd.cross(Vector3.UP)
 	var mv := move_input.limit_length(1.0) if not locked and state == State.ACTIVE else Vector2.ZERO
-	var mul := speed_mult * (1.0 - 0.45 * _block_amt) * (1.0 - 0.5 * _rocked_amt)
+	var mul := speed_mult * (1.0 - 0.45 * _block_amt) * (1.0 - 0.5 * _rocked_amt) \
+			* (1.0 - 0.4 * clampf(leg_damage / 100.0, 0.0, 1.0))
 	if punch != Punch.NONE:
-		mul *= 0.45
+		mul *= 0.2 if _is_kick else 0.45  # standing on one leg, no footwork
 	if stamina < 20.0:
 		mul *= 0.8
 	var target := (right * mv.x * 1.45 + fwd * mv.y * (1.65 if mv.y > 0.0 else 1.35)) * mul
@@ -511,11 +700,21 @@ func _update_punch(dt: float) -> void:
 		stamina = maxf(stamina - 1.5, 0.0)
 	if punch_t >= punch_dur:
 		punch = Punch.NONE
+		if _is_kick:  # the kicking foot lands back on its stance spot
+			_is_kick = false
+			_foot_pos[1] = global_transform * FOOT_HOME[1]
+			_foot_pos[1].y = 0.0
+			_foot_yaw[1] = rotation.y + FOOT_YAW[1]
+			_step_t[1] = -1.0
 
 
 func _start_punch(p: int, to_body: bool) -> void:
 	punch = p
 	_pd = PUNCHES[p]
+	_is_kick = bool(_pd.get("kick", false))
+	if _is_kick and _step_t[1] >= 0.0:  # finish a step in progress: kick from the ground
+		_step_t[1] = -1.0
+		_foot_pos[1].y = 0.0
 	_p_body = to_body
 	punch_t = 0.0
 	var tired := 1.0 + 0.35 * clampf((30.0 - stamina) / 30.0, 0.0, 1.0)
@@ -531,6 +730,13 @@ func _start_punch(p: int, to_body: bool) -> void:
 func _aim_point() -> Vector3:
 	if opponent == null:
 		return global_transform * Vector3(0, 1.5, -1.0)
+	var right := global_basis.x
+	if punch == Punch.LEG_KICK:  # outside of the lead thigh, above the knee
+		var th := opponent.segs[Seg.THIGH_L]
+		return th.global_transform * Vector3(0, -0.28, 0) + right * 0.05
+	if _is_kick:  # roundhouse lands on the side: ribs, or the side of the head
+		var tgt := opponent.body_target() if _p_body else opponent.head_center()
+		return tgt + right * (0.1 if _p_body else 0.05)
 	var aim := opponent.body_target() if _p_body else opponent.head_center()
 	var side := 0 if _pd.lead else 1
 	if punch == Punch.HOOK:  # hooks land on the side: jaw, or ribs and liver
@@ -587,9 +793,12 @@ func _update_feet(dt: float) -> void:
 	var p := punch_progress()
 	var pivot := [0.0, 0.0]
 	var heel_extra := [0.0, 0.0]
+	var kicking := is_kicking()
 	if punch != Punch.NONE:
 		var w := maxf(_body_curve(p), 0.0)
-		if not _pd.lead:
+		if kicking:
+			pivot[0] = 1.1 * w  # support foot turns out on its ball, heel toward the target
+		elif not _pd.lead:
 			pivot[1] = 0.45 * w  # rear foot turns on the ball
 			heel_extra[1] = 0.35 * w
 		elif punch == Punch.HOOK:
@@ -597,6 +806,8 @@ func _update_feet(dt: float) -> void:
 			heel_extra[0] = 0.35 * w
 	var vel_local := global_basis.inverse() * _vel
 	for side in 2:
+		if kicking and side == 1:
+			continue  # the kicking leg is posed by the kick path
 		var home_local: Vector3 = FOOT_HOME[side] + vel_local * 0.14
 		var home: Vector3 = global_transform * home_local
 		home.y = 0.0
@@ -625,6 +836,8 @@ func _update_feet(dt: float) -> void:
 		f.y = 0.0
 		err[side] = f.distance_to(home) + 0.12 * absf(angle_difference(_foot_yaw[side],
 				rotation.y + FOOT_YAW[side] + pivot[side]))
+	if kicking:
+		return  # no stepping while standing on one leg
 	var threshold := 0.085 if state == State.ACTIVE else 0.05
 	for i in 2:
 		var side: int = 0 if err[0] >= err[1] else 1
@@ -659,6 +872,13 @@ func _solve_pose() -> void:
 	var win := _win_amt
 	var tired := clampf(1.0 - stamina / 100.0, 0.0, 1.0)
 	var hurt := clampf(_hurt_t / 0.25, 0.0, 1.0)
+	var limp := clampf(leg_damage / 100.0, 0.0, 1.0)
+	var kicking := is_kicking()
+	var hk := 0.0  # kick height: 0 leg kick .. 1 head kick
+	var kw := 0.0  # how far the hips have turned over into the kick
+	if kicking:
+		hk = clampf((to_local(_p_target).y - 0.55) / 1.05, 0.0, 1.0)
+		kw = maxf(pc, 0.0)
 
 	var twist: float = (_pd.twist * pc) if punch != Punch.NONE else 0.0
 	var hip_twist: float = (_pd.hip * pc_hip) if punch != Punch.NONE else 0.0
@@ -674,7 +894,8 @@ func _solve_pose() -> void:
 		bounce += absf(sin(t * TAU * 1.2)) * 0.05 * win
 	var breath := sin(t * TAU * (0.3 + 0.5 * tired)) * (0.012 + 0.03 * tired)
 	var wobble := Vector3(sin(t * 2.3) * 0.06, 0.0, sin(t * 1.7 + 1.0) * 0.04) * rk
-	var roll := -_slip_dir * 0.4 * slip + sin(t * 2.9) * 0.08 * rk
+	# Kicks lift the kicking hip and lean the torso away over the support leg.
+	var roll := -_slip_dir * 0.4 * slip + sin(t * 2.9) * 0.08 * rk + (0.2 + 0.3 * hk) * kw
 	var stepping := 0.0
 	for side in 2:
 		if _step_t[side] >= 0.0:
@@ -682,8 +903,13 @@ func _solve_pose() -> void:
 
 	# Pelvis.
 	var ppos := Vector3(_slip_dir * 0.1 * slip, 0.0, 0.0) + wobble + _spr_pelvis.x
-	ppos += Vector3(-0.03, 0.0, -0.07) * shift
-	ppos.y = STAND_H + 0.03 * win + bounce - dip - 0.07 * slip - 0.025 * blk - 0.05 * rk - 0.012 * stepping
+	if kicking:
+		ppos += Vector3(-0.09, 0.0, -0.04) * kw  # weight over the support foot
+	else:
+		ppos += Vector3(-0.03, 0.0, -0.07) * shift
+	var rear_step := sin(_step_t[1] * PI) if _step_t[1] >= 0.0 else 0.0
+	ppos.y = STAND_H + 0.03 * win + bounce - dip - 0.07 * slip - 0.025 * blk - 0.05 * rk - 0.012 * stepping \
+			+ 0.04 * hk * kw - 0.045 * limp * rear_step  # up on the toes to kick; sags onto a hurt leg
 	var pelvis_b := Basis(Vector3.BACK, roll * 0.45) * Basis(Vector3.UP, stance * 0.85 + hip_twist) \
 			* Basis(Vector3.RIGHT, -0.04 * (1.0 - win))
 	# Keep both legs reachable: lower the pelvis rather than over-straighten a knee.
@@ -698,14 +924,16 @@ func _solve_pose() -> void:
 			var w := maxf(pc, 0.0)
 			if side == 1 and not _pd.lead:
 				heel += 0.35 * w
-			elif side == 0 and punch == Punch.HOOK:
-				heel += 0.3 * w
+			elif side == 0 and (punch == Punch.HOOK or kicking):
+				heel += (0.5 if kicking else 0.3) * w
 		if _step_t[side] >= 0.0:
 			heel += 0.25 * sin(_step_t[side] * PI)
 		var fb := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, -heel)
 		var ankle := ball + fb * Vector3(0, ANKLE_H, BALL_FWD)
 		ankles.append(ankle)
 		foot_b.append(fb)
+		if kicking and side == 1:
+			continue  # the kicking leg doesn't hold the pelvis up
 		var hip_off := pelvis_b * Vector3(0.095 * (-1.0 if side == 0 else 1.0), -0.06, 0.0)
 		var hip_xz := Vector2(ppos.x + hip_off.x - ankle.x, ppos.z + hip_off.z - ankle.z)
 		var reach_len := (THIGH + SHIN) * 0.985
@@ -744,12 +972,17 @@ func _solve_pose() -> void:
 		g += Vector3(0.05 * sx, -0.08, 0.06) * hurt
 		g.y -= 0.06 * tired * tired - breath * 0.4
 		g = g.lerp(RAISED[side], win)
+		if kicking:
+			if side == 1:  # rear arm swings down and back as a counterweight
+				g = g.lerp(Vector3(0.3, -0.5, 0.2), kw * (0.45 + 0.5 * hk))
+			else:  # lead glove covers the chin
+				g = g.lerp(Vector3(-0.03, 0.07, -0.15), kw)
 		var pole: Vector3 = (GUARD_POLE[side] as Vector3).lerp(BLOCK_POLE[side], blk)
 		var thumb: Vector3 = GUARD_THUMB[side]
 		var target := neck + guard_b * g
 		if win > 0.0:
 			target.y += sin(t * TAU * 1.2 + side) * 0.03 * win
-		var punching_hand := punch != Punch.NONE and (side == 0) == bool(_pd.lead)
+		var punching_hand := punch != Punch.NONE and not _is_kick and (side == 0) == bool(_pd.lead)
 		if punching_hand:
 			target = _fist_path(target, guard_b)
 			pole = pole.lerp(_pd.pole, env)
@@ -782,11 +1015,48 @@ func _solve_pose() -> void:
 		var toe_dir := foot_b[side] * Vector3.FORWARD
 		toe_dir.y = 0.0
 		var pole := toe_dir.normalized() + Vector3(0.18 * sx, 0.0, 0.0)
+		var fb: Basis = foot_b[side]
+		var kenv := 0.0
+		if kicking and side == 1:
+			kenv = _punch_env(p)
+			var home_b := Basis(Vector3.UP, FOOT_YAW[1]) * Basis(Vector3.RIGHT, -HEEL[1])
+			var home: Vector3 = (FOOT_HOME[1] as Vector3) + home_b * Vector3(0, ANKLE_H, BALL_FWD)
+			ankle = _kick_ankle(hip, ankle, home, hk)
+			# Over the turned hip the knee points across and up, toward the target.
+			var kpole := (pelvis_b * Vector3(-0.5, 0.3 + 0.5 * hk, -1.0)).normalized()
+			pole = pole.normalized().lerp(kpole, kenv)
+			if p >= _pd.c:
+				fb = home_b  # recovery heads back to the stance foot
 		var ank := RigMath.reach(hip, ankle, THIGH + SHIN)
 		var knee := RigMath.two_bone_ik(hip, ank, THIGH, SHIN, pole)
+		if kenv > 0.0:  # toes pointed down the shin, instep facing the target
+			var pointed := Basis.looking_at((ank - knee).normalized(), pole)
+			fb = fb.orthonormalized().slerp(pointed, kenv)
 		_xf[Seg.THIGH_L + side * 3] = Transform3D(RigMath.basis_from_y(hip - knee, -pole), hip)
 		_xf[Seg.SHIN_L + side * 3] = Transform3D(RigMath.basis_from_y(knee - ank, -pole), knee)
-		_xf[Seg.FOOT_L + side * 3] = Transform3D(foot_b[side], ank)
+		_xf[Seg.FOOT_L + side * 3] = Transform3D(fb, ank)
+
+
+## Roundhouse path for the kicking ankle (rig space): chamber the knee, whip the shin
+## round from the outside through the target, then fold back down to the stance spot.
+func _kick_ankle(hip: Vector3, start: Vector3, home: Vector3, hk: float) -> Vector3:
+	var p := punch_progress()
+	var tgt := to_local(_p_target)
+	var through := hip + (tgt - hip).normalized() * (THIGH + SHIN)
+	var chamber := hip + Vector3(0.28, -0.44 + 0.34 * hk, 0.04)
+	var swing := (chamber + through) * 0.5 + Vector3(0.4, 0.05 + 0.1 * hk, 0.1)
+	var miss_end := through + Vector3(-0.32, -0.05, 0.16)  # a missed kick keeps turning
+	if p < _pd.a:
+		var e := RigMath.ease_in_out(p / _pd.a)
+		return RigMath.bezier2(start, start.lerp(chamber, 0.5) + Vector3(0.05, 0.12, 0.08), chamber, e)
+	if p < _pd.b:
+		return RigMath.bezier2(chamber, swing, through, RigMath.ease_strike((p - _pd.a) / (_pd.b - _pd.a)))
+	var end := _contact_local if _contact else through
+	if p < _pd.c:
+		return end if _contact else through.lerp(miss_end, RigMath.ease_out((p - _pd.b) / (_pd.c - _pd.b)))
+	var from := end if _contact else miss_end
+	var back := hip + Vector3(0.24, -0.5 + 0.2 * hk, 0.16)
+	return RigMath.bezier2(from, back, home, RigMath.ease_in_out((p - _pd.c) / (1.0 - _pd.c)))
 
 
 static func _seg_dist(p: Vector3, a: Vector3, b: Vector3) -> float:

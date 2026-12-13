@@ -1,10 +1,11 @@
 extends Node3D
-## Fight director: builds the venue and both fighters, runs the round (intro, fight,
-## knockout or decision), routes input, and owns hit-stop, slow motion and the camera.
+## Fight director: builds the cage and both fighters, runs the round (intro, fight,
+## knockout and its replay, or decision), routes input, and owns hit-stop, slow motion,
+## blood and the camera.
 
-enum Phase { INTRO, FIGHT, KO, OVER }
+enum Phase { INTRO, FIGHT, KO, REPLAY, OVER }
 
-const ROUND_TIME := 180.0
+const ROUND_TIME := 300.0  # one five-minute MMA round
 const MIN_GAP := 0.62
 
 var phase := Phase.INTRO
@@ -23,6 +24,8 @@ var _hitstop := 0.0
 var _slowmo := 0.0
 var _excite := 0.0
 var _events: Array = []  # [real seconds left, Callable]
+var replay: KoReplay
+var _drip := [0.0, 0.0]  # seconds until each fighter's next blood drip hits the mat
 
 
 func _ready() -> void:
@@ -36,6 +39,7 @@ func _ready() -> void:
 	cpu.opponent = player
 	player.snap_pose()
 	cpu.snap_pose()
+	replay = KoReplay.new(player, cpu)
 	brain = AIBrain.new(cpu, 11)
 	cam = FightCamera.new()
 	cam.player = player
@@ -109,10 +113,14 @@ func place(p_pos: Vector3, c_pos: Vector3) -> void:
 	_events.clear()
 	_slowmo = 0.0
 	_hitstop = 0.0
+	replay.clear()
 	hud.result_panel.visible = false
+	hud.set_controls(true)
 
 
 func _physics_process(dt: float) -> void:
+	if phase == Phase.REPLAY:
+		return  # the replay owns the bones
 	if player_brain:
 		player_brain.update(dt)
 	elif not manual:
@@ -125,6 +133,7 @@ func _physics_process(dt: float) -> void:
 	cpu.tick_pose(dt)
 	player.tick_hits()
 	cpu.tick_hits()
+	replay.record()
 	if phase == Phase.FIGHT:
 		round_time -= dt
 		if round_time <= 0.0:
@@ -141,6 +150,11 @@ func _process(delta: float) -> void:
 			e[1].call()
 	_excite = maxf(_excite - real * 0.25, 0.15 if phase == Phase.FIGHT else 0.3)
 	crowd_mat.set_shader_parameter("excitement", _excite)
+	if phase == Phase.REPLAY:
+		_tick_replay(real)
+	player.update_skin(delta)
+	cpu.update_skin(delta)
+	_tick_drips(delta)
 	cam.update(delta, real)
 	hud.update_fighters(player, cpu, real)
 	hud.set_clock(round_time)
@@ -158,6 +172,10 @@ func _read_player_input() -> void:
 		player.queue_punch(Boxer.Punch.HOOK, body)
 	if Input.is_action_just_pressed("uppercut"):
 		player.queue_punch(Boxer.Punch.UPPERCUT, body)
+	if Input.is_action_just_pressed("leg_kick"):
+		player.queue_punch(Boxer.Punch.LEG_KICK)
+	if Input.is_action_just_pressed("high_kick"):
+		player.queue_punch(Boxer.Punch.HIGH_KICK, body)
 	if Input.is_action_just_pressed("slip_left"):
 		player.request_slip(-1.0)
 	if Input.is_action_just_pressed("slip_right"):
@@ -173,11 +191,9 @@ func _constrain() -> void:
 			var push := d / dist * (MIN_GAP - dist) * 0.5
 			player.position -= push
 			cpu.position += push
-	var lim := Arena.RING_INNER - 0.3
 	for b in [player, cpu]:
 		if b.state != Boxer.State.KO:
-			b.position.x = clampf(b.position.x, -lim, lim)
-			b.position.z = clampf(b.position.z, -lim, lim)
+			b.position = Arena.clamp_octagon(b.position, Arena.FIGHT_LIMIT)
 
 
 # ---------------------------------------------------------------------------- events
@@ -193,7 +209,12 @@ func _on_landed(att: Boxer, vic: Boxer, info: Dictionary) -> void:
 		cam.shake(0.12)
 		return
 	stats.landed[side] += 1
-	Sfx.play("hit_head" if info.zone == "head" else "hit_body", -3.0 + strength * 4.0, 1.12 - strength * 0.18)
+	var kick: bool = info.get("kick", false)
+	var snd := "hit_kick" if kick else ("hit_head" if info.zone == "head" else "hit_body")
+	Sfx.play(snd, -3.0 + strength * 4.0, 1.12 - strength * 0.18)
+	# Open cuts spray on every clean head shot; a fresh face only bleeds from big ones.
+	if info.zone == "head" and (vic.is_bleeding() or strength > 0.95):
+		Fx.blood(self, info.point, info.dir, clampf(strength * 0.6 + (0.35 if vic.is_bleeding() else 0.0), 0.15, 1.0))
 	_hit_stop(0.035 + 0.05 * strength + (0.03 if info.counter else 0.0))
 	cam.shake(0.22 + 0.4 * strength)
 	cam.kick(strength * 0.5)
@@ -201,6 +222,8 @@ func _on_landed(att: Boxer, vic: Boxer, info: Dictionary) -> void:
 	_excite = maxf(_excite, 0.3 + 0.6 * strength)
 	if info.counter:
 		hud.pop(side, "COUNTER!", Color(1.0, 0.8, 0.25))
+	elif kick and info.zone != "leg" and strength > 0.6:
+		hud.pop(side, String(info.get("name", "KICK")) + "!", Color(1.0, 0.55, 0.25))
 	elif info.zone == "body" and strength > 0.7:
 		hud.pop(side, "BODY SHOT", Color(1.0, 0.6, 0.3))
 	if vic == player:
@@ -215,25 +238,115 @@ func _on_rocked(b: Boxer) -> void:
 	_excite = 1.0
 
 
-func _on_ko(b: Boxer, _info: Dictionary) -> void:
+func _on_ko(b: Boxer, info: Dictionary) -> void:
 	phase = Phase.KO
 	var winner := player if b == cpu else cpu
 	winner.set_winner()
-	_hit_stop(0.14)
+	replay.mark_ko()
+	hud.set_controls(false)
+	# The finishing blow lands hard: a long freeze, a white flash and colour split, a sub
+	# drop under the hit, the camera punching in, then slow motion through the fall.
+	_hit_stop(0.32)
 	if time_effects:
-		_slowmo = 2.2
+		_slowmo = 2.4
+		hud.ko_pulse()
 	cam.start_ko(b.ragdoll[Boxer.Seg.CHEST], winner)
-	cam.shake(0.8)
-	Sfx.play("hit_head", 3.0, 0.75)
+	cam.shake(1.0)
+	cam.kick(1.7)
+	Sfx.play("ko_boom", 2.0)
+	Sfx.play("hit_kick" if info.get("kick", false) else "hit_head", 3.0, 0.72)
+	Sfx.play("ring", -5.0 if b == player else -15.0)
 	Sfx.play("roar", -1.0)
 	Sfx.excite(1.0)
 	_excite = 1.0
+	if info.get("zone", "head") == "head":
+		Fx.blood(self, info.get("point", b.head_center()), info.get("dir", Vector3.FORWARD), 1.0)
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(220 if b == player else 120)
 	# Let the head snap and the first part of the fall read before the callout covers them.
 	_later(0.9, func() -> void: hud.announce("K.O.!", Color(1.0, 0.78, 0.2), 2.0))
-	var won := winner == player
-	_later(3.8, func() -> void:
-		_ring_bell(3)
-		_show_result("K.O. VICTORY" if won else "KNOCKED OUT", Color(1, 0.8, 0.3) if won else Color(1, 0.3, 0.25)))
+	if time_effects:
+		_later(3.6, start_replay)
+	else:
+		_later(3.8, _finish_ko)
+
+
+func _finish_ko() -> void:
+	phase = Phase.OVER
+	var won := cpu.state == Boxer.State.KO
+	_ring_bell(3)
+	_show_result("K.O. VICTORY" if won else "KNOCKED OUT", Color(1, 0.8, 0.3) if won else Color(1, 0.3, 0.25))
+
+
+# ---------------------------------------------------------------------------- replay
+
+## Slow-motion replay of the finishing blow from a fresh side-on angle; tap to skip.
+func start_replay() -> void:
+	if phase != Phase.KO or not replay.can_play():
+		_finish_ko()
+		return
+	phase = Phase.REPLAY
+	_slowmo = 0.0
+	_hitstop = 0.0
+	Engine.time_scale = 1.0
+	replay.start()
+	hud.show_replay(true)
+	Sfx.play("whoosh", -2.0, 0.6)
+	cam.cut_to(FightCamera.Mode.REPLAY)
+	_tick_replay(0.0)
+
+
+func _tick_replay(real: float) -> void:
+	var v := 0 if player.state == Boxer.State.KO else 1
+	if real > 0.0 and not replay.step(real):
+		end_replay()
+		return
+	# Side-on to the attacker/victim line at the moment of impact, on the side nearer the
+	# cage centre, drifting with the fall and tracking the victim's head.
+	var vc := replay.seg_pos(v, Boxer.Seg.CHEST)
+	var ac := replay.seg_pos(1 - v, Boxer.Seg.CHEST)
+	var line := Vector3(vc.x - ac.x, 0, vc.z - ac.z).normalized()
+	var perp := line.cross(Vector3.UP)
+	var mid := ac.lerp(vc, 0.55)
+	mid.y = 0.0
+	if (mid + perp).length() > (mid - perp).length():
+		perp = -perp
+	var t := replay.progress()
+	var head := replay.seg_pos(v, Boxer.Seg.HEAD, t)
+	cam.replay_pos = mid + perp * 2.5 + line * clampf(t / 80.0, -0.3, 1.0) * 0.7 + Vector3.UP * 1.25
+	cam.replay_look = (mid + Vector3.UP * 1.25).lerp(head, 0.45)
+
+
+func end_replay() -> void:
+	if phase != Phase.REPLAY:
+		return
+	replay.stop()
+	hud.show_replay(false)
+	cam.cut_to(FightCamera.Mode.KO)
+	phase = Phase.KO
+	_later(0.5, _finish_ko)
+
+
+func _input(event: InputEvent) -> void:
+	if phase != Phase.REPLAY:
+		return
+	if (event is InputEventScreenTouch or event is InputEventMouseButton or event is InputEventKey \
+			or event is InputEventJoypadButton) and event.is_pressed():
+		end_replay()
+		get_viewport().set_input_as_handled()
+
+
+## Open cuts drip onto the canvas under the fighter's head.
+func _tick_drips(dt: float) -> void:
+	for i in 2:
+		var b: Boxer = [player, cpu][i]
+		if not b.is_bleeding() or b.state == Boxer.State.KO or phase == Phase.REPLAY:
+			continue
+		_drip[i] -= dt
+		if _drip[i] <= 0.0:
+			_drip[i] = randf_range(0.6, 1.6)
+			var at := b.head_center() + Vector3(randf_range(-0.06, 0.06), 0, randf_range(-0.06, 0.06))
+			Fx.splat(self, at, randf_range(0.03, 0.06))
 
 
 func _time_up() -> void:
@@ -253,7 +366,7 @@ func _time_up() -> void:
 
 func _show_result(title: String, color: Color) -> void:
 	var elapsed := ROUND_TIME - round_time
-	var sub := "Round 1  %d:%02d    Punches landed %d of %d    Opponent %d of %d" % [
+	var sub := "Round 1  %d:%02d    Strikes landed %d of %d    Opponent %d of %d" % [
 		int(elapsed) / 60, int(elapsed) % 60, stats.landed[0], stats.thrown[0], stats.landed[1], stats.thrown[1]]
 	hud.show_result(title, sub, color)
 

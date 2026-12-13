@@ -1,7 +1,8 @@
 class_name Hud
 extends CanvasLayer
 ## Fight HUD: slanted health bars with damage trails, stamina, round clock, call-outs
-## ("COUNTER!", "K.O."), a hurt vignette, touch controls and the result card.
+## ("COUNTER!", "K.O."), a hurt vignette, a knockout flash and chromatic pulse, replay
+## letterbox, touch controls and the result card.
 
 signal rematch_pressed
 
@@ -12,6 +13,24 @@ void fragment() {
 	vec2 uv = (UV - 0.5) * vec2(1.7, 1.0);
 	float v = smoothstep(0.42, 1.05, length(uv));
 	COLOR = vec4(mix(vec3(0.0), vec3(0.55, 0.0, 0.02), hurt), v * (0.55 + hurt * 0.45));
+}
+"""
+
+## Full-screen pass over the 3D view for the knockout: white flash, colour split, desaturation.
+const POST := """
+shader_type canvas_item;
+uniform sampler2D screen : hint_screen_texture, filter_linear;
+uniform float flash = 0.0;
+uniform float split = 0.0;
+uniform float desat = 0.0;
+void fragment() {
+	vec2 uv = SCREEN_UV;
+	vec2 d = (uv - 0.5) * split * 0.018;
+	vec3 c = vec3(texture(screen, uv + d).r, texture(screen, uv).g, texture(screen, uv - d).b);
+	float l = dot(c, vec3(0.299, 0.587, 0.114));
+	c = mix(c, vec3(l) * vec3(1.06, 0.98, 0.9), desat);
+	c = mix(c, vec3(1.0), flash);
+	COLOR = vec4(c, 1.0);
 }
 """
 
@@ -35,6 +54,11 @@ var stick: VirtualStick
 var result_panel: PanelContainer
 var result_title: Label
 var result_sub: Label
+var post: ColorRect
+var bars: Array[ColorRect] = []
+var replay_label: Label
+var controls_on := true
+var _post := {flash = 0.0, split = 0.0, desat = 0.0}
 var _hurt := 0.0
 var _buttons: Array = []
 var show_touch := false
@@ -49,6 +73,17 @@ func _ready() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
+
+	post = ColorRect.new()
+	post.set_anchors_preset(Control.PRESET_FULL_RECT)
+	post.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pm := ShaderMaterial.new()
+	var ps := Shader.new()
+	ps.code = POST
+	pm.shader = ps
+	post.material = pm
+	post.visible = false  # the screen copy costs a pass on phones; only on while pulsing
+	root.add_child(post)
 
 	vignette = ColorRect.new()
 	vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -78,7 +113,7 @@ func _ready() -> void:
 		pl.modulate.a = 0.0
 		pops.append(pl)
 	hint = _label(16, HORIZONTAL_ALIGNMENT_CENTER)
-	hint.text = "WASD move   J jab   K cross   L hook   I uppercut   SPACE block   Q/E slip   hold F body"
+	hint.text = "WASD move   J jab   K cross   L hook   I uppercut   U leg kick   O kick   SPACE block   Q/E slip   hold F body"
 	hint.modulate = Color(1, 1, 1, 0.55)
 
 	stick = VirtualStick.new()
@@ -88,8 +123,20 @@ func _ready() -> void:
 	add_child(touch)
 	for b in [["jab", "JAB", 58.0], ["cross", "CROSS", 58.0], ["hook", "HOOK", 58.0],
 			["uppercut", "UPPER", 58.0], ["block", "BLOCK", 68.0], ["body", "BODY", 44.0],
-			["slip_left", "◀ SLIP", 44.0], ["slip_right", "SLIP ▶", 44.0]]:
+			["slip_left", "◀ SLIP", 44.0], ["slip_right", "SLIP ▶", 44.0],
+			["high_kick", "KICK", 50.0], ["leg_kick", "LOW KICK", 50.0]]:
 		_buttons.append(_touch_button(b[0], b[1], b[2]))
+	for i in 2:
+		var bar := ColorRect.new()
+		bar.color = Color.BLACK
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.visible = false
+		root.add_child(bar)
+		bars.append(bar)
+	replay_label = _label(30, HORIZONTAL_ALIGNMENT_LEFT)
+	replay_label.text = "●  REPLAY"
+	replay_label.modulate = Color(1.0, 0.25, 0.2)
+	replay_label.visible = false
 
 	result_panel = PanelContainer.new()
 	var sb := StyleBoxFlat.new()
@@ -206,6 +253,49 @@ func show_result(title: String, subtitle: String, color: Color) -> void:
 	stick.visible = false
 
 
+func set_controls(on: bool) -> void:
+	controls_on = on
+	_layout()
+
+
+func _post_param(v: float, name: String) -> void:
+	_post[name] = v
+	(post.material as ShaderMaterial).set_shader_parameter(name, v)
+	post.visible = _post.values().max() > 0.001
+
+
+## Knockout hit: white flash, a colour split that lingers, and the colour draining out.
+func ko_pulse() -> void:
+	var tw := create_tween().set_ignore_time_scale(true).set_parallel(true)
+	tw.tween_method(_post_param.bind("flash"), 0.85, 0.0, 0.45).set_ease(Tween.EASE_OUT)
+	tw.tween_method(_post_param.bind("split"), 1.0, 0.2, 1.6).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	tw.tween_method(_post_param.bind("desat"), 0.75, 0.25, 2.4).set_ease(Tween.EASE_OUT)
+
+
+func clear_post() -> void:
+	var tw := create_tween().set_ignore_time_scale(true).set_parallel(true)
+	for k in _post:
+		tw.tween_method(_post_param.bind(k), _post[k], 0.0, 0.5)
+
+
+## Cinema bars and a REPLAY tag (with a film look) while the knockout replays.
+func show_replay(on: bool) -> void:
+	replay_label.visible = on
+	var h := get_viewport().get_visible_rect().size.y * 0.1
+	for i in 2:
+		bars[i].visible = true
+		var tw := create_tween().set_ignore_time_scale(true)
+		tw.tween_property(bars[i], "size:y", h if on else 0.0, 0.3).set_trans(Tween.TRANS_CUBIC)
+		if i == 1:
+			tw.parallel().tween_property(bars[i], "position:y", get_viewport().get_visible_rect().size.y - (h if on else 0.0), 0.3).set_trans(Tween.TRANS_CUBIC)
+	if on:
+		var tw := create_tween().set_ignore_time_scale(true).set_parallel(true)
+		tw.tween_method(_post_param.bind("desat"), 0.0, 0.45, 0.3)
+		tw.tween_method(_post_param.bind("split"), 0.0, 0.25, 0.3)
+	else:
+		clear_post()
+
+
 func _layout() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	var w := vp.x
@@ -238,12 +328,20 @@ func _layout() -> void:
 	hint.position = Vector2(0, h - 30)
 	hint.size = Vector2(w, 24)
 	hint.visible = not show_touch
-	touch.visible = show_touch and not result_panel.visible
-	stick.visible = show_touch and not result_panel.visible
-	stick.set_rest(Vector2(170, h - 170))
+	touch.visible = show_touch and controls_on and not result_panel.visible
+	stick.visible = show_touch and controls_on and not result_panel.visible
+	stick.set_rest(Vector2(190, h - 175))
 	var spots := [Vector2(w - 390, h - 250), Vector2(w - 250, h - 300), Vector2(w - 405, h - 110),
 		Vector2(w - 265, h - 155), Vector2(w - 110, h - 185), Vector2(w - 115, h - 345),
-		Vector2(110, h - 360), Vector2(225, h - 360)]
+		Vector2(110, h - 380), Vector2(225, h - 380), Vector2(w - 535, h - 225), Vector2(w - 545, h - 90)]
+	for i in 2:
+		bars[i].size.x = w
+		if not bars[i].visible:
+			bars[i].size.y = 0.0
+	bars[0].position = Vector2.ZERO
+	bars[1].position = Vector2(0, h - bars[1].size.y)
+	replay_label.position = Vector2(48, h * 0.1 + 14)
+	replay_label.size = Vector2(400, 40)
 	for i in _buttons.size():
 		var r: float = (_buttons[i].shape as CircleShape2D).radius
 		_buttons[i].position = spots[i] - Vector2(r, r)

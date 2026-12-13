@@ -17,6 +17,9 @@ func _ready() -> void:
 	_rng.seed = 7
 	_streams.hit_head = _wav(_hit(0.24, 72.0, 1.0, 0.8))
 	_streams.hit_body = _wav(_hit(0.28, 52.0, 0.55, 1.0))
+	_streams.hit_kick = _wav(_hit(0.3, 60.0, 1.4, 0.9))  # shin on skin: a sharp slap over the thud
+	_streams.ko_boom = _wav(_boom())
+	_streams.ring = _wav(_ring())
 	_streams.block = _wav(_block())
 	_streams.whoosh = _wav(_whoosh())
 	_streams.step = _wav(_step())
@@ -93,6 +96,33 @@ func _hit(length: float, f0: float, slap: float, thump: float) -> PackedFloat32A
 		lp += (_rng.randf_range(-1.0, 1.0) - lp) * 0.35
 		var noise := lp * exp(-t * 55.0) * slap
 		out[i] = tanh((body + noise) * 1.6) * 0.9
+	return out
+
+
+## Knockout impact: a deep sub drop with a long tail, for under the finishing blow.
+func _boom() -> PackedFloat32Array:
+	var n := int(1.4 * RATE)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var phase := 0.0
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		phase += TAU * (38.0 + 90.0 * exp(-t * 9.0)) / RATE
+		lp += (_rng.randf_range(-1.0, 1.0) - lp) * 0.08
+		out[i] = tanh((sin(phase) * exp(-t * 2.6) + lp * exp(-t * 7.0) * 1.5) * 2.0) * 0.95
+	return out
+
+
+## Concussed ear ring: a thin high tone that fades in and slowly out.
+func _ring() -> PackedFloat32Array:
+	var n := int(2.6 * RATE)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		var env := minf(t / 0.08, 1.0) * exp(-t * 1.1)
+		out[i] = (sin(TAU * 3950.0 * t) + 0.3 * sin(TAU * 4110.0 * t)) * env * 0.16
 	return out
 
 

@@ -1,8 +1,8 @@
 class_name AIBrain
 extends RefCounted
-## CPU fighter: manages range, circles, reacts to the opponent's punches after a human-like
-## delay (block or slip), throws combos and punishes whiffs. Writes the same intents a
-## player would.
+## CPU fighter: manages range, circles, reacts to the opponent's strikes after a human-like
+## delay (block or slip), throws punch-kick combos and punishes whiffs. Writes the same
+## intents a player would.
 
 const P := Boxer.Punch
 const COMBOS := [
@@ -16,9 +16,22 @@ const COMBOS := [
 	[[P.HOOK, true], [P.HOOK, false]],
 	[[P.UPPERCUT, false], [P.HOOK, false]],
 	[[P.JAB, false], [P.UPPERCUT, false], [P.CROSS, false]],
+	[[P.LEG_KICK, false]],
+	[[P.JAB, false], [P.CROSS, false], [P.LEG_KICK, false]],
+	[[P.JAB, false], [P.HIGH_KICK, true]],
+	[[P.CROSS, false], [P.HOOK, false], [P.HIGH_KICK, false]],
+	[[P.JAB, false], [P.LEG_KICK, false]],
 ]
 const STRAIGHT_RANGE := 1.08
 const CLOSE_RANGE := 0.82
+const KICK_RANGE := 1.15
+
+
+## Distance at which a strike connects (kicks reach further than hands).
+static func reach(p: int) -> float:
+	if p == P.HOOK or p == P.UPPERCUT:
+		return CLOSE_RANGE
+	return KICK_RANGE if p == P.LEG_KICK or p == P.HIGH_KICK else STRAIGHT_RANGE
 
 var me: Boxer
 var skill := 0.6
@@ -127,7 +140,7 @@ func update(dt: float) -> void:
 				_combo = COMBOS[_rng.randi() % COMBOS.size()].duplicate(true)
 	elif _gap <= 0.0 and me.can_punch() and _block_hold <= 0.0:
 		var nxt: Array = _combo[0]
-		var need := CLOSE_RANGE if (nxt[0] == P.HOOK or nxt[0] == P.UPPERCUT) else STRAIGHT_RANGE
+		var need := reach(nxt[0])
 		if d < need:
 			me.queue_punch(nxt[0], nxt[1])
 			_combo.pop_front()

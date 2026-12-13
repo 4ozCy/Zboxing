@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "godot-3d-essentials": {
+      "commit": "38c4a0267b7fc7e454a53186992ba30d209f04ac",
+      "computedHash": "9fd943c3914270723fe43fa9ced463ff84726957e917cf9bde6d267fc59a4118",
+      "skillPath": "skills/godot/godot-3d-essentials/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

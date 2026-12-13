@@ -23,7 +23,8 @@ void vertex() {
 	VERTEX.y += bob * smoothstep(-0.6, 0.4, VERTEX.y);
 	VERTEX.x += sin(TIME * 1.3 + r * 20.0) * 0.03 * smoothstep(0.0, 0.8, VERTEX.y);
 	tint = INSTANCE_CUSTOM.rgb;
-	flash = step(0.9985 - excitement * 0.004, hash(id * 3.1 + floor(TIME * 7.0) * 17.0));
+	flash = step(0.9985 - excitement * 0.004, hash(id * 3.1 + floor(TIME * 7.0) * 17.0))
+			* smoothstep(0.55, 0.62, VERTEX.y);  // head only: a camera pop, not a glowing body
 }
 void fragment() {
 	ALBEDO = tint;

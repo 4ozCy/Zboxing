@@ -25,6 +25,7 @@ var _slowmo := 0.0
 var _excite := 0.0
 var _events: Array = []  # [real seconds left, Callable]
 var replay: KoReplay
+var _ko_kind := ""  # "choke" ends it by submission
 var _drip := [0.0, 0.0]  # seconds until each fighter's next blood drip hits the mat
 
 
@@ -72,6 +73,7 @@ func _spawn(n: String, team: Color, trim: Color, skin: Color, hair: Color, pos: 
 	b.punch_landed.connect(_on_landed)
 	b.knocked_out.connect(_on_ko)
 	b.rocked.connect(_on_rocked)
+	b.grapple_event.connect(_on_grapple)
 	b.punch_thrown.connect(func(att: Boxer, _p: int) -> void: stats.thrown[0 if att == player else 1] += 1)
 	return b
 
@@ -159,12 +161,20 @@ func _process(delta: float) -> void:
 	_tick_drips(delta)
 	cam.update(delta, real)
 	hud.update_fighters(player, cpu, real)
+	hud.set_grapple(player.grip == Boxer.Grip.HOLDING)
 	hud.set_clock(round_time)
 
 
 func _read_player_input() -> void:
 	player.move_input = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
 	player.block_input = Input.is_action_pressed("block")
+	if Input.is_action_just_pressed("grab"):
+		player.try_grab()
+	if player.grip == Boxer.Grip.HOLDING:  # the punch buttons become slam / throw / choke
+		for pair in [["jab", Boxer.Move.SLAM], ["cross", Boxer.Move.THROW], ["hook", Boxer.Move.CHOKE]]:
+			if Input.is_action_just_pressed(pair[0]):
+				player.grapple_move(pair[1])
+		return
 	var body := Input.is_action_pressed("body")
 	if Input.is_action_just_pressed("jab"):
 		player.queue_punch(Boxer.Punch.JAB, body)
@@ -185,7 +195,7 @@ func _read_player_input() -> void:
 
 
 func _constrain() -> void:
-	if player.state != Boxer.State.KO and cpu.state != Boxer.State.KO:
+	if not player.is_down() and not cpu.is_down():
 		var d := cpu.position - player.position
 		d.y = 0.0
 		var dist := d.length()
@@ -194,7 +204,7 @@ func _constrain() -> void:
 			player.position -= push
 			cpu.position += push
 	for b in [player, cpu]:
-		if b.state != Boxer.State.KO:
+		if not b.is_down():
 			b.position = Arena.clamp_octagon(b.position, Arena.FIGHT_LIMIT)
 
 
@@ -240,8 +250,40 @@ func _on_rocked(b: Boxer) -> void:
 	_excite = 1.0
 
 
+func _on_grapple(att: Boxer, vic: Boxer, ev: String) -> void:
+	var side := 0 if att == player else 1
+	match ev:
+		"grab":
+			Sfx.play("block", -8.0, 0.7)
+			hud.pop(side, "CLINCH", Color(0.85, 0.9, 1.0))
+		"slam", "throw":
+			Sfx.play("whoosh", -4.0, 0.7)
+			hud.pop(side, ev.to_upper() + "!", Color(1.0, 0.55, 0.25))
+		"choke":
+			Sfx.excite(0.7)
+			hud.pop(side, "CHOKE!", Color(1.0, 0.4, 0.35))
+		"escape":
+			Sfx.play("whoosh", -10.0, 1.1)
+			hud.pop(side, "ESCAPED", Color(0.85, 0.9, 1.0))
+		"impact":
+			var k := 1.2 if vic._down_kind == "slam" else 0.8
+			Sfx.play("ko_boom", -9.0 + 4.0 * k)
+			Sfx.play("hit_body", 0.0, 0.7)
+			Fx.impact(self, vic.ragdoll[Boxer.Seg.CHEST].global_position, Vector3.DOWN, k, false)
+			_hit_stop(0.05 + 0.05 * k)
+			cam.shake(0.6 * k)
+			cam.kick(0.7 * k)
+			Sfx.excite(1.0)
+			_excite = 1.0
+			if vic == player:
+				hud.hurt_flash(0.6)
+			if OS.has_feature("mobile"):
+				Input.vibrate_handheld(int(60 * k) if vic == player else int(30 * k))
+
+
 func _on_ko(b: Boxer, info: Dictionary) -> void:
 	phase = Phase.KO
+	_ko_kind = String(info.get("kind", ""))
 	var winner := player if b == cpu else cpu
 	winner.set_winner()
 	replay.mark_ko()
@@ -266,7 +308,8 @@ func _on_ko(b: Boxer, info: Dictionary) -> void:
 	if OS.has_feature("mobile"):
 		Input.vibrate_handheld(220 if b == player else 120)
 	# Let the head snap and the first part of the fall read before the callout covers them.
-	_later(0.9, func() -> void: hud.announce("K.O.!", Color(1.0, 0.78, 0.2), 2.0))
+	var call := "SUBMISSION!" if _ko_kind == "choke" else "K.O.!"
+	_later(0.9, func() -> void: hud.announce(call, Color(1.0, 0.78, 0.2), 2.0))
 	if time_effects:
 		_later(3.6, start_replay)
 	else:
@@ -277,7 +320,8 @@ func _finish_ko() -> void:
 	phase = Phase.OVER
 	var won := cpu.state == Boxer.State.KO
 	_ring_bell(3)
-	_show_result("K.O. VICTORY" if won else "KNOCKED OUT", Color(1, 0.8, 0.3) if won else Color(1, 0.3, 0.25))
+	var titles := ["SUBMISSION WIN", "CHOKED OUT"] if _ko_kind == "choke" else ["K.O. VICTORY", "KNOCKED OUT"]
+	_show_result(titles[0] if won else titles[1], Color(1, 0.8, 0.3) if won else Color(1, 0.3, 0.25))
 
 
 # ---------------------------------------------------------------------------- replay

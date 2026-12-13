@@ -61,7 +61,7 @@ func update(dt: float) -> void:
 	if not enabled:
 		return  # something else (the harness) is driving this boxer
 	var foe := me.opponent
-	if me.locked or me.state != Boxer.State.ACTIVE or foe.state == Boxer.State.KO:
+	if me.locked or me.state != Boxer.State.ACTIVE or foe.is_down() or me.grip != Boxer.Grip.NONE:
 		me.move_input = Vector2.ZERO
 		me.block_input = false
 		return

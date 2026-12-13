@@ -2,7 +2,7 @@ extends Node
 ## Runtime harness inside the real game process (the godot-interactive fallback when no
 ## godot_runtime_* tools exist). Started from user args:
 ##   --selftest      headless assertions over animation, strikes, kicks, damage marks,
-##                   defence, footwork, AI, the knockout ragdoll and its replay; exits 0 on
+##                   grappling, defence, footwork, AI, the knockout ragdoll and its replay; exits 0 on
 ##                   pass, 1 on any failure.
 ##   --shots=<dir>   scripted fight that saves deterministic screenshots into <dir>.
 ## Run with --fixed-fps 60 so every frame is exactly one physics tick.
@@ -270,6 +270,71 @@ func _run_selftest() -> void:
 		got_rocked = got_rocked or c.is_rocked()
 	_check("rocked: heavy combo staggers the opponent", got_rocked, "stun hp %.1f" % c.health)
 
+	# Grappling: grab in range, slam (down, hurt, back up), throw, choke.
+	_fight_setup(1.6)
+	await _frames(10)
+	_check("grab: out of range grabs nothing", not p.try_grab() and c.grip == Boxer.Grip.NONE)
+	_fight_setup(0.8)
+	await _frames(10)
+	_check("grab: in range clinches the opponent", p.try_grab() and c.grip == Boxer.Grip.HELD)
+	await _frames(20)
+	_check("grab: held fighter is pinned close", absf(p.distance_to_opponent() - Boxer.CLINCH_D) < 0.03,
+			"%.2f m" % p.distance_to_opponent())
+	var tie := p.glove_center(0).distance_to(c.head_center())
+	_check("grab: hands lock behind the opponent's neck", tie < 0.2, "%.2f m" % tie)
+	_check("grab: held fighter cannot punch", not c.can_punch())
+	var hp0 := c.health
+	var lifted := 0.0
+	p.grapple_move(Boxer.Move.SLAM)
+	for f in 22:
+		await _frames(1)
+		lifted = maxf(lifted, c.pelvis_world().y)
+	_check("slam: lifts the opponent off the canvas", lifted > 1.15, "pelvis %.2f m" % lifted)
+	await _frames(10)
+	_check("slam: opponent goes down as a ragdoll", c.state == Boxer.State.DOWN and c.ragdoll.size() == 16)
+	await _frames(60)
+	_check("slam: landing hurts", c.health < hp0 - 10.0, "hp %.1f -> %.1f" % [hp0, c.health])
+	var up_f := 0
+	while c.state != Boxer.State.ACTIVE and up_f < 400:
+		await _frames(1)
+		up_f += 1
+	await _frames(70)
+	_check("slam: opponent gets back up", c.state == Boxer.State.ACTIVE and c.ragdoll.is_empty()
+			and c.segs[S.PELVIS].get_parent() == c.rig and c.get_node_or_null("Ragdoll") == null, "%d frames" % up_f)
+	var ue := _rig_errors(c)
+	_check("slam: standing rig is clean after getting up", ue.limb < 0.004 and ue.knee_ok and c.head_center().y > 1.4,
+			"limb %.4f head %.2f" % [ue.limb, c.head_center().y])
+	_fight_setup(0.8)
+	await _frames(10)
+	p.try_grab()
+	await _frames(10)
+	var from := c.pelvis_world()
+	p.grapple_move(Boxer.Move.THROW)
+	await _frames(100)
+	var flew := Vector2(c.pelvis_world().x - from.x, c.pelvis_world().z - from.z).length()
+	_check("throw: opponent is thrown away", c.state == Boxer.State.DOWN and flew > 0.8, "%.2f m" % flew)
+	_fight_setup(0.8)
+	await _frames(10)
+	p.try_grab()
+	p.grapple_move(Boxer.Move.CHOKE)
+	var cf := 0
+	while c.grip != Boxer.Grip.NONE and c.state == Boxer.State.ACTIVE and cf < 600:
+		await _frames(1)
+		cf += 1
+	_check("choke: a fresh opponent fights out of it", c.state == Boxer.State.ACTIVE and c.grip == Boxer.Grip.NONE,
+			"choke %.2f after %d frames" % [c.choke, cf])
+	_fight_setup(0.8)
+	await _frames(10)
+	c.health = 35.0
+	p.try_grab()
+	p.grapple_move(Boxer.Move.CHOKE)
+	for f in 400:
+		await _frames(1)
+		if c.state == Boxer.State.KO:
+			break
+	_check("choke: a hurt opponent is choked out", c.state == Boxer.State.KO and p.state == Boxer.State.WIN
+			and main._ko_kind == "choke")
+
 	# Cage: the octagon fence holds on every face, including the diagonals.
 	_fight_setup(1.0)
 	p.move_input = Vector2(1, -1)
@@ -505,6 +570,24 @@ func _run_shots() -> void:
 		await _frames(1)
 	await _shot("06_head_kick")
 	await _frames(40)
+	# Clinch, lift, slam.
+	main.place(Vector3(0.1, 0, 0.42), Vector3(0, 0, -0.42))
+	await _frames(15)
+	p.try_grab()
+	await _frames(25)
+	await _shot("06a_clinch")
+	p.grapple_move(Boxer.Move.SLAM)
+	await _frames(20)
+	await _shot("06b_slam_lift")
+	await _frames(26)
+	await _shot("06c_slam_down")
+	main.place(Vector3(0.1, 0, 0.42), Vector3(0, 0, -0.42))
+	await _frames(15)
+	p.try_grab()
+	p.grapple_move(Boxer.Move.CHOKE)
+	await _frames(45)
+	await _shot("06d_choke")
+	await _frames(10)
 	# Face damage close-up: bruised brow and cheek, a cut over the eye bleeding down.
 	main.hud.set_touch_visible(false)
 	main.place(Vector3(0.1, 0, 0.6), Vector3(0, 0, -0.6))

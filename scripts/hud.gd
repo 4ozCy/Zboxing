@@ -61,6 +61,7 @@ var controls_on := true
 var _post := {flash = 0.0, split = 0.0, desat = 0.0}
 var _hurt := 0.0
 var _buttons: Array = []
+var _grapple_labels := false
 var show_touch := false
 
 
@@ -113,7 +114,7 @@ func _ready() -> void:
 		pl.modulate.a = 0.0
 		pops.append(pl)
 	hint = _label(16, HORIZONTAL_ALIGNMENT_CENTER)
-	hint.text = "WASD move   J jab   K cross   L hook   I uppercut   U leg kick   O kick   SPACE block   Q/E slip   hold F body"
+	hint.text = "WASD move   J jab   K cross   L hook   I uppercut   U leg kick   O kick   G grab+J/K/L slam/throw/choke   SPACE block   Q/E slip   F body"
 	hint.modulate = Color(1, 1, 1, 0.55)
 
 	stick = VirtualStick.new()
@@ -124,7 +125,7 @@ func _ready() -> void:
 	for b in [["jab", "JAB", 58.0], ["cross", "CROSS", 58.0], ["hook", "HOOK", 58.0],
 			["uppercut", "UPPER", 58.0], ["block", "BLOCK", 68.0], ["body", "BODY", 44.0],
 			["slip_left", "◀ SLIP", 44.0], ["slip_right", "SLIP ▶", 44.0],
-			["high_kick", "KICK", 50.0], ["leg_kick", "LOW KICK", 50.0]]:
+			["high_kick", "KICK", 50.0], ["leg_kick", "LOW KICK", 50.0], ["grab", "GRAB", 50.0]]:
 		_buttons.append(_touch_button(b[0], b[1], b[2]))
 	for i in 2:
 		var bar := ColorRect.new()
@@ -253,6 +254,16 @@ func show_result(title: String, subtitle: String, color: Color) -> void:
 	stick.visible = false
 
 
+## While the player holds a clinch, JAB / CROSS / HOOK read SLAM / THROW / CHOKE.
+func set_grapple(on: bool) -> void:
+	if on == _grapple_labels:
+		return
+	_grapple_labels = on
+	var names := ["SLAM", "THROW", "CHOKE"] if on else ["JAB", "CROSS", "HOOK"]
+	for i in 3:
+		(_buttons[i].get_child(0) as Label).text = names[i]
+
+
 func set_controls(on: bool) -> void:
 	controls_on = on
 	_layout()
@@ -335,7 +346,8 @@ func _layout() -> void:
 	stick.set_rest(Vector2(190, h - 175))
 	var spots := [Vector2(w - 390, h - 250), Vector2(w - 250, h - 300), Vector2(w - 405, h - 110),
 		Vector2(w - 265, h - 155), Vector2(w - 110, h - 185), Vector2(w - 115, h - 345),
-		Vector2(110, h - 380), Vector2(225, h - 380), Vector2(w - 535, h - 225), Vector2(w - 545, h - 90)]
+		Vector2(110, h - 380), Vector2(225, h - 380), Vector2(w - 535, h - 225), Vector2(w - 545, h - 90),
+		Vector2(w - 410, h - 385)]
 	for i in 2:
 		bars[i].size.x = w
 		if not bars[i].visible:

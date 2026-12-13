@@ -1,8 +1,8 @@
 # Zboxing
 
-3D MMA striking for Android, built in Godot 4.7 (Mobile renderer, Jolt physics). One five-minute round in an octagon cage, player vs CPU, with KO by ragdoll. Stand-up only: punches and kicks, no takedowns or ground fighting.
+3D MMA striking for Android, built in Godot 4.7 (Mobile renderer, Jolt physics). One five-minute round in an octagon cage, player vs CPU, with KO by ragdoll. Punches, kicks and a clinch game: grab, then slam, throw or choke. No ground fighting.
 
-All animation is procedural: two-bone IK arms and legs, planted feet with stepping, hips-lead-shoulders punch curves, chambered roundhouse kicks, spring-driven hit reactions. Leg kicks add up and make a fighter limp. A skin shader shows bruises and swelling where shots land; heavy shots on a swollen brow cut it, and cuts bleed down the face, spray on impact and spatter the canvas. A KO hits with a long freeze, a flash and colour split, then switches the fighter to a jointed Jolt ragdoll that keeps the momentum of the strike, followed by a slow-motion replay (tap to skip). No mocap or imported art; meshes and sounds are generated in code.
+All animation is procedural: two-bone IK arms and legs, planted feet with stepping, hips-lead-shoulders punch curves, chambered roundhouse kicks, spring-driven hit reactions. Leg kicks add up and make a fighter limp. A skin shader shows bruises and swelling where shots land; heavy shots on a swollen brow cut it, and cuts bleed down the face, spray on impact and spatter the canvas. A KO hits with a long freeze, a flash and colour split, then switches the fighter to a jointed Jolt ragdoll that keeps the momentum of the strike, followed by a slow-motion replay (tap to skip). No mocap: the fighter mesh (CC0) is skinned onto the procedural rig; everything else, including sounds, is generated in code.
 
 ## Controls
 
@@ -16,8 +16,10 @@ All animation is procedural: two-bone IK arms and legs, planted feet with steppi
 | Body shot (hold + punch or kick) | BODY | F | LB |
 | Block (hold) | BLOCK | Space | RB |
 | Slip left / right | SLIP buttons | Q / E | LT / RT |
+| Grab (up close) | GRAB | G | D-pad left |
+| While holding: slam / throw / choke | SLAM / THROW / CHOKE (the JAB / CROSS / HOOK buttons) | J / K / L | X / Y / B |
 
-Counters (punching right after a block or slip, or into a whiff) hit harder. Big hits rock a fighter; enough damage is a KO.
+Counters (punching right after a block or slip, or into a whiff) hit harder. Big hits rock a fighter; enough damage is a KO. Slams and throws put the opponent on the canvas (they get back up unless it finishes them). A choke is a race against their escape: a fresh opponent fights out, a hurt one gets choked out for a submission win.
 
 ## Run
 
@@ -41,7 +43,7 @@ Use `--export-debug` to sign with the editor's debug keystore instead.
 ## Tests
 
 ```sh
-godot --headless --path . --fixed-fps 60 -- --selftest      # 62 gameplay/rig/damage/ragdoll/replay checks
+godot --headless --path . --fixed-fps 60 -- --selftest      # 75 gameplay/rig/damage/grappling/ragdoll/replay checks
 godot --path . --fixed-fps 60 -- --shots=/tmp/shots         # scripted screenshots
 godot --path . --fixed-fps 60 -- --perf                     # draw calls, triangles and where they come from
 ```

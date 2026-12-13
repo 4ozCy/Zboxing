@@ -14,12 +14,16 @@ signal punch_landed(attacker: Boxer, victim: Boxer, info: Dictionary)
 signal punch_thrown(attacker: Boxer, punch: int)
 signal knocked_out(boxer: Boxer, info: Dictionary)
 signal rocked(boxer: Boxer)
+## Clinch events: grab, slam, throw, choke, escape (attacker is the escaper), impact.
+signal grapple_event(attacker: Boxer, victim: Boxer, event: String)
 
 enum Seg { PELVIS, ABDOMEN, CHEST, HEAD, UARM_L, FARM_L, HAND_L, UARM_R, FARM_R, HAND_R,
 		THIGH_L, SHIN_L, FOOT_L, THIGH_R, SHIN_R, FOOT_R }
 const SEG_COUNT := 16
 enum Punch { NONE = -1, JAB, CROSS, HOOK, UPPERCUT, LEG_KICK, HIGH_KICK }
-enum State { ACTIVE, KO, WIN }
+enum State { ACTIVE, KO, WIN, DOWN }  # DOWN: slammed or thrown, ragdolled, gets back up
+enum Grip { NONE, HOLDING, HELD }
+enum Move { NONE, SLAM, THROW, CHOKE }
 
 const THIGH := 0.44
 const SHIN := 0.43
@@ -34,6 +38,12 @@ const FIST_R := 0.055
 const LEG_R := 0.06
 const HEAD_R := 0.115
 const TORSO_R := 0.15
+const GRAB_RANGE := 0.95
+const CLINCH_D := 0.62
+const SLAM_LIFT := 0.4  # seconds lifting before the slam
+const THROW_WIND := 0.3
+const DOWN_TIME := 2.4  # on the canvas before getting up
+const RISE_TIME := 0.8
 const ROCK_STUN := 16.0  # head damage within a couple of seconds that staggers
 
 ## Per punch: lead hand?, duration, phase ends (windup a, strike b, hold c as fractions),
@@ -112,6 +122,21 @@ var _queued := Punch.NONE
 var _queued_body := false
 var _queue_time := 0.0
 var _is_kick := false
+var grip := Grip.NONE
+var grip_move := Move.NONE
+var grip_t := 0.0
+var escape := 0.0  # held fighter breaking free, 0..1
+var choke := 0.0  # 0..1, choked out at 1
+var _role := Grip.NONE  # last grip role, so the arms ease out of it
+var _clinch := 0.0
+var _choke_amt := 0.0
+var _lift := 0.0
+var _down_t := 0.0
+var _down_kind := ""
+var _down_hit := false
+var _down_by: Boxer
+var _rise_t := 0.0
+var _rise_from: Array[Transform3D] = []
 var leg_damage := 0.0  # 0..100 from leg kicks: slows footwork and makes the fighter limp
 
 # Damage marks per region, in that segment's local space: Vector4(pos, amount 0..1).
@@ -177,14 +202,16 @@ func setup(name_: String, team: Color, trim: Color, skin: Color, hair: Color) ->
 
 ## Full reset to a fresh, guarded stance (used by rematch tests and the harness).
 func reset_state() -> void:
-	if not ragdoll.is_empty():  # put the bones back on the animated rig
-		for s in segs:
-			s.reparent(rig, false)
-		var holder := get_node_or_null("Ragdoll")
-		if holder:
-			remove_child(holder)
-			holder.queue_free()
-		ragdoll.clear()
+	_drop_ragdoll()
+	grip = Grip.NONE
+	grip_move = Move.NONE
+	_role = Grip.NONE
+	_clinch = 0.0
+	_choke_amt = 0.0
+	_lift = 0.0
+	_rise_t = 0.0
+	escape = 0.0
+	choke = 0.0
 	state = State.ACTIVE
 	health = 100.0
 	stamina = 100.0
@@ -212,6 +239,19 @@ func reset_state() -> void:
 	move_input = Vector2.ZERO
 	block_input = false
 	snap_pose()
+
+
+## Puts the bones back on the animated rig.
+func _drop_ragdoll() -> void:
+	if ragdoll.is_empty():
+		return
+	for s in segs:
+		s.reparent(rig, false)
+	var holder := get_node_or_null("Ragdoll")
+	if holder:
+		remove_child(holder)
+		holder.queue_free()
+	ragdoll.clear()
 
 
 ## Puts both feet at their home spots and solves one pose, so the first frame is clean.
@@ -249,8 +289,12 @@ func is_rocked() -> bool:
 	return _rocked_t > 0.0
 
 
+func is_down() -> bool:
+	return state == State.KO or state == State.DOWN
+
+
 func can_punch() -> bool:
-	if state != State.ACTIVE or locked or _hurt_t > 0.0 or _slip_t > 0.0:
+	if state != State.ACTIVE or locked or _hurt_t > 0.0 or _slip_t > 0.0 or grip != Grip.NONE:
 		return false
 	if punch == Punch.NONE:
 		return true
@@ -295,7 +339,7 @@ func pelvis_world() -> Vector3:
 # ---------------------------------------------------------------------------- commands
 
 func queue_punch(p: int, to_body := false) -> void:
-	if state != State.ACTIVE or locked:
+	if state != State.ACTIVE or locked or grip != Grip.NONE:
 		return
 	_queued = p
 	_queued_body = to_body
@@ -319,10 +363,184 @@ func set_winner() -> void:
 	block_input = false
 
 
+# ---------------------------------------------------------------------------- grappling
+
+## Collar tie on the opponent's neck: works up close unless they are slipping or kicking.
+func try_grab() -> bool:
+	var foe := opponent
+	if foe == null or punch != Punch.NONE or not can_punch() or stamina < 10.0:
+		return false
+	if foe.state != State.ACTIVE or foe.grip != Grip.NONE or foe._slip_t > 0.0 or foe.is_kicking():
+		return false
+	if distance_to_opponent() > GRAB_RANGE:
+		return false
+	stamina -= 10.0
+	_queued = Punch.NONE
+	grip = Grip.HOLDING
+	grip_move = Move.NONE
+	grip_t = 0.0
+	foe.grip = Grip.HELD
+	foe.punch = Punch.NONE
+	foe._queued = Punch.NONE
+	foe.escape = 0.0
+	foe.choke = 0.0
+	grapple_event.emit(self, foe, "grab")
+	return true
+
+
+## From the clinch: Move.SLAM, Move.THROW or Move.CHOKE.
+func grapple_move(m: int) -> void:
+	if grip != Grip.HOLDING or grip_move != Move.NONE or m == Move.NONE:
+		return
+	grip_move = m
+	grip_t = 0.0
+	stamina = maxf(stamina - (12.0 if m == Move.SLAM else 8.0), 0.0)
+	grapple_event.emit(self, opponent, ["", "slam", "throw", "choke"][m])
+
+
+## The holder runs the clinch: lift then slam, wind up then throw, or choke against the
+## victim's escape. A fresh fighter fights out of a choke; a hurt one gets choked out.
+func _tick_grip(dt: float) -> void:
+	var foe := opponent
+	if locked or foe.state != State.ACTIVE or state != State.ACTIVE:
+		_release()
+		return
+	grip_t += dt
+	var hp := foe.health / 100.0
+	match grip_move:
+		Move.SLAM:
+			foe._lift = RigMath.ease_in_out(minf(grip_t / SLAM_LIFT, 1.0))
+			if grip_t >= SLAM_LIFT:
+				_release()
+				foe._take_down(self, "slam")
+			return
+		Move.THROW:
+			foe._lift = 0.3 * minf(grip_t / THROW_WIND, 1.0)
+			if grip_t >= THROW_WIND:
+				_release()
+				foe._take_down(self, "throw")
+			return
+		Move.CHOKE:
+			stamina = maxf(stamina - 6.0 * dt, 0.0)
+			foe.stamina = maxf(foe.stamina - 20.0 * dt, 0.0)
+			foe.choke += dt * (0.15 + 0.55 * (1.0 - hp))
+			foe.escape += dt * 0.45 * hp
+			if foe.choke >= 1.0:
+				_release()
+				foe.knock_out({zone = "neck", kind = "choke", dir = _to_foe() * 0.3, force = 0.0,
+						point = foe.head_center()})
+				return
+		_:
+			foe.escape += dt * (0.35 + 0.3 * hp)  # hold too long and they pummel free
+	if foe.escape >= 1.0:
+		var away := _to_foe()
+		_release()
+		foe._push += away * 0.9
+		_push -= away * 0.5
+		_hurt_t = 0.35  # off balance for a moment
+		grapple_event.emit(foe, self, "escape")
+
+
+func _release() -> void:
+	if opponent:
+		opponent.grip = Grip.NONE
+		opponent._lift = 0.0
+	grip = Grip.NONE
+	grip_move = Move.NONE
+
+
+## Slammed or thrown: ragdoll onto the canvas, take the damage on landing, then get up.
+func _take_down(by: Boxer, kind: String) -> void:
+	state = State.DOWN
+	punch = Punch.NONE
+	_is_kick = false
+	_down_t = 0.0
+	_down_kind = kind
+	_down_hit = false
+	_down_by = by
+	ragdoll = BoxerBody.make_ragdoll(self, segs, _prev_global, _last_dt)
+	var away := by._to_foe()
+	if kind == "slam":
+		# Driven back-first into the canvas: chest down and away, legs up and over.
+		ragdoll[Seg.CHEST].apply_central_impulse(Vector3.DOWN * 30.0 + away * 48.0)
+		ragdoll[Seg.HEAD].apply_central_impulse(Vector3.DOWN * 12.0 + away * 16.0)
+		for s in [Seg.THIGH_L, Seg.THIGH_R]:
+			ragdoll[s].apply_central_impulse(Vector3.UP * 26.0 - away * 10.0)
+		for s in [Seg.SHIN_L, Seg.SHIN_R]:
+			ragdoll[s].apply_central_impulse(Vector3.UP * 10.0 - away * 6.0)
+	else:
+		# Hip toss: the whole body flies away and rolls over.
+		var side := away.cross(Vector3.UP)
+		for rb in ragdoll:
+			rb.apply_central_impulse((away * 2.6 + side * 0.8 + Vector3.UP * 2.1) * rb.mass)
+		for s in [Seg.THIGH_L, Seg.THIGH_R, Seg.SHIN_L, Seg.SHIN_R]:
+			ragdoll[s].apply_central_impulse((Vector3.UP * 1.5 + away * 1.0) * ragdoll[s].mass)
+
+
+func _tick_down(dt: float) -> void:
+	_down_t += dt
+	var chest := ragdoll[Seg.CHEST].global_position
+	if not _down_hit and (chest.y < 0.35 or _down_t > 0.8):
+		_down_hit = true
+		var dmg := 15.0 if _down_kind == "slam" else 8.0
+		health = maxf(health - dmg, 0.0)
+		stamina = maxf(stamina - 25.0, 0.0)
+		_stun += dmg
+		grapple_event.emit(_down_by, self, "impact")
+		if health <= 0.0:
+			knock_out({zone = "body", kind = _down_kind, dir = Vector3.DOWN, force = 14.0, point = chest})
+			return
+	if _down_t >= DOWN_TIME:
+		_get_up()
+
+
+## Back on the feet: the rig takes over again and the pose blends up from the canvas.
+func _get_up() -> void:
+	_rise_from.clear()
+	for sg in segs:
+		_rise_from.append(sg.global_transform)
+	var pel := segs[Seg.PELVIS].global_position
+	_drop_ragdoll()
+	global_position = Arena.clamp_octagon(Vector3(pel.x, 0.0, pel.z), Arena.FIGHT_LIMIT)
+	var d := _to_foe()
+	rotation.y = atan2(-d.x, -d.z)
+	state = State.ACTIVE
+	_vel = Vector3.ZERO
+	_push = Vector3.ZERO
+	_lift = 0.0
+	for sp in [_spr_head, _spr_chest, _spr_pelvis]:
+		sp.x = Vector3.ZERO
+		sp.v = Vector3.ZERO
+	for side in 2:
+		_foot_pos[side] = global_transform * FOOT_HOME[side]
+		_foot_yaw[side] = rotation.y + FOOT_YAW[side]
+		_step_t[side] = -1.0
+	_rise_t = RISE_TIME
+	_hurt_t = RISE_TIME + 0.2
+
+
+func _grip_hand(side: int, sx: float) -> Vector3:
+	var foe := opponent
+	var w: Vector3
+	if _role == Grip.HOLDING:
+		if grip_move == Move.SLAM:  # arms round the waist
+			w = foe.segs[Seg.PELVIS].global_transform * Vector3(-sx * 0.13, 0.04, 0.07)
+		elif grip_move == Move.CHOKE:  # forearm under the chin
+			w = foe.segs[Seg.HEAD].global_transform * Vector3(-sx * 0.035, 0.03, -0.075)
+		else:  # collar tie, hands behind the neck
+			w = foe.segs[Seg.HEAD].global_transform * Vector3(-sx * 0.05, 0.09, 0.075)
+	else:  # held: fighting the holder's wrists
+		w = foe.segs[Seg.FARM_L + (1 - side) * 3].global_transform * Vector3(0, -0.13, 0)
+	return to_local(w)
+
+
 # ---------------------------------------------------------------------------- tick
 
 func tick_logic(dt: float) -> void:
 	if state == State.KO:
+		return
+	if state == State.DOWN:
+		_tick_down(dt)
 		return
 	_time += dt
 	_last_dt = maxf(dt, 1e-4)
@@ -338,14 +556,21 @@ func tick_logic(dt: float) -> void:
 	_win_amt = move_toward(_win_amt, 1.0 if state == State.WIN else 0.0, dt * 2.0)
 	var regen := 3.0 if punch != Punch.NONE else (7.0 if _block_amt > 0.5 else 13.0)
 	stamina = minf(stamina + regen * dt, 100.0)
-	var want_block := block_input and punch == Punch.NONE and state == State.ACTIVE and not locked
+	if grip != Grip.NONE:
+		_role = grip
+	var choking := grip_move == Move.CHOKE or (grip == Grip.HELD and opponent.grip_move == Move.CHOKE)
+	_clinch = move_toward(_clinch, 1.0 if grip != Grip.NONE else 0.0, dt * 7.0)
+	_choke_amt = move_toward(_choke_amt, 1.0 if choking and grip != Grip.NONE else 0.0, dt * 3.0)
+	if grip == Grip.HOLDING:
+		_tick_grip(dt)
+	var want_block := block_input and punch == Punch.NONE and state == State.ACTIVE and not locked and grip == Grip.NONE
 	_block_amt = move_toward(_block_amt, 1.0 if want_block else 0.0, dt / 0.09)
 	_update_movement(dt)
 	_update_punch(dt)
 
 
 func tick_pose(dt: float) -> void:
-	if state == State.KO:
+	if is_down():
 		return
 	for i in SEG_COUNT:
 		_prev_global[i] = segs[i].global_transform
@@ -356,12 +581,17 @@ func tick_pose(dt: float) -> void:
 	_solve_pose()
 	for i in SEG_COUNT:
 		segs[i].transform = _xf[i]
+	if _rise_t > 0.0:  # getting up: blend out of the pose it landed in
+		_rise_t = maxf(_rise_t - dt, 0.0)
+		var e := RigMath.ease_in_out(1.0 - _rise_t / RISE_TIME)
+		for i in SEG_COUNT:
+			segs[i].global_transform = _rise_from[i].interpolate_with(segs[i].global_transform, e)
 
 
 func tick_hits() -> void:
 	if punch == Punch.NONE or _hit_done or state != State.ACTIVE or opponent == null:
 		return
-	if opponent.state == State.KO:
+	if opponent.is_down():
 		return
 	var p := punch_progress()
 	if p < _pd.a or p > _pd.c:
@@ -622,6 +852,9 @@ func knock_out(info: Dictionary) -> void:
 	state = State.KO
 	punch = Punch.NONE
 	_is_kick = false
+	if not ragdoll.is_empty():  # already on the canvas from a slam
+		knocked_out.emit(self, info)
+		return
 	ragdoll = BoxerBody.make_ragdoll(self, segs, _prev_global, _last_dt)
 	var dir: Vector3 = info.get("dir", -global_basis.z)
 	var zone: String = info.get("zone", "head")
@@ -640,7 +873,15 @@ func knock_out(info: Dictionary) -> void:
 func _update_movement(dt: float) -> void:
 	var fwd := _to_foe()
 	var right := fwd.cross(Vector3.UP)
-	var mv := move_input.limit_length(1.0) if not locked and state == State.ACTIVE else Vector2.ZERO
+	if grip == Grip.HELD and opponent:  # pinned at arm's length in front of the holder
+		_vel = Vector3.ZERO
+		var from := opponent.global_position
+		global_position = from + _flat(global_position - from) * CLINCH_D
+		var f := _to_foe()
+		rotation.y = lerp_angle(rotation.y, atan2(-f.x, -f.z), RigMath.damp(12.0, dt))
+		return
+	var free := not locked and state == State.ACTIVE and grip == Grip.NONE
+	var mv := move_input.limit_length(1.0) if free else Vector2.ZERO
 	var mul := speed_mult * (1.0 - 0.45 * _block_amt) * (1.0 - 0.5 * _rocked_amt) \
 			* (1.0 - 0.4 * clampf(leg_damage / 100.0, 0.0, 1.0))
 	if punch != Punch.NONE:
@@ -892,6 +1133,21 @@ func _solve_pose() -> void:
 	if punch != Punch.NONE:
 		dip = _pd.dip * sin(clampf(p / _pd.b, 0.0, 1.0) * PI * 0.9) * (1.6 if punch == Punch.UPPERCUT else 1.0)
 		shift = _pd.shift * maxf(pc, 0.0)
+	# Clinch: the holder leans in, the held fighter's posture is broken forward; a choke
+	# folds both over, a slam lifts the victim while the holder sits and leans back.
+	var cl := _clinch
+	var chk := _choke_amt
+	var holder := _role == Grip.HOLDING
+	var slam_w := 0.0
+	var throw_w := 0.0
+	if grip == Grip.HOLDING and grip_move == Move.SLAM:
+		slam_w = clampf(grip_t / SLAM_LIFT, 0.0, 1.0)
+	elif grip == Grip.HOLDING and grip_move == Move.THROW:
+		throw_w = clampf(grip_t / THROW_WIND, 0.0, 1.0)
+	lean += (0.1 if holder else 0.3) * cl + (0.35 if holder else 0.8) * chk - 0.4 * slam_w
+	dip += 0.14 * slam_w + (0.04 if holder else 0.2) * chk
+	twist += 0.9 * throw_w
+	hip_twist += 0.6 * throw_w
 	var stance := STANCE_YAW * (1.0 - 0.6 * win)
 	var bounce := sin(t * TAU * 1.7) * 0.011 * (1.0 - 0.7 * absf(pc)) * (1.0 - 0.6 * rk) * (1.0 - blk * 0.5)
 	if win > 0.0:
@@ -943,7 +1199,10 @@ func _solve_pose() -> void:
 		var reach_len := (THIGH + SHIN) * 0.985
 		var hy := ankle.y + sqrt(maxf(reach_len * reach_len - hip_xz.length_squared(), 0.01))
 		max_y = minf(max_y, hy - hip_off.y)
-	ppos.y = minf(ppos.y, max_y)
+	if _lift > 0.0:  # off the ground: legs hang instead of holding the pelvis up
+		ppos.y += 0.42 * _lift
+	else:
+		ppos.y = minf(ppos.y, max_y)
 	_xf[Seg.PELVIS] = Transform3D(pelvis_b, ppos)
 
 	# Spine: twist spreads up the chain, chest carries the full rotation.
@@ -963,7 +1222,7 @@ func _solve_pose() -> void:
 	# Head stays on the opponent while the torso turns, then the springs add the snap.
 	var head_b := Basis(Vector3.BACK, roll * 0.7 + sin(t * 3.7) * 0.12 * rk) \
 			* Basis(Vector3.UP, (stance + twist) * 0.2) \
-			* Basis(Vector3.RIGHT, -0.1 + 0.25 * win - 0.08 * blk + sin(t * 2.1) * 0.1 * rk) \
+			* Basis(Vector3.RIGHT, -0.1 + 0.25 * win - 0.08 * blk + sin(t * 2.1) * 0.1 * rk - (0.1 if holder else 0.45) * chk) \
 			* Basis.from_euler(_spr_head.x)
 	_xf[Seg.HEAD] = Transform3D(head_b, neck)
 
@@ -984,6 +1243,8 @@ func _solve_pose() -> void:
 		var pole: Vector3 = (GUARD_POLE[side] as Vector3).lerp(BLOCK_POLE[side], blk)
 		var thumb: Vector3 = GUARD_THUMB[side]
 		var target := neck + guard_b * g
+		if cl > 0.0:
+			target = target.lerp(_grip_hand(side, sx), cl)
 		if win > 0.0:
 			target.y += sin(t * TAU * 1.2 + side) * 0.03 * win
 		var punching_hand := punch != Punch.NONE and not _is_kick and (side == 0) == bool(_pd.lead)

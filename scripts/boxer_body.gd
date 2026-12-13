@@ -105,8 +105,8 @@ void fragment() {
 		vec3 d = lp - cuts[i].xyz;
 		float face = step(abs(d.z), 0.05 + 0.5 * max(-d.y, 0.0));  // stay on the cut's side of the head
 		float wob = sin(d.y * 70.0 + float(i) * 3.0) * 0.004;
-		float slit = 1.0 - smoothstep(0.003, 0.011, length(d * vec3(0.8, 2.6, 1.0)));
-		float smear = (1.0 - smoothstep(0.006, 0.028, length(d))) * b;
+		float slit = 1.0 - smoothstep(0.002, 0.008, length(d * vec3(0.7, 2.8, 1.0)));
+		float smear = (1.0 - smoothstep(0.004, 0.016, length(d))) * b * 0.8;
 		float len = 0.02 + 0.14 * b;
 		float down = clamp(-d.y / len, 0.0, 1.0);
 		float s1 = step(d.y, 0.004) * (1.0 - smoothstep(0.002, 0.0075 - down * 0.0035, abs(d.x + wob)))
@@ -117,9 +117,9 @@ void fragment() {
 		blood = max(blood, max(slit, max(smear, max(s1, s2) * b)) * face);
 	}
 	blood = clamp(blood, 0.0, 1.0);
-	ALBEDO = mix(col, vec3(0.26, 0.008, 0.012), blood);
-	ROUGHNESS = mix(mix(0.52, 0.34, sweat), 0.1, blood);
-	SPECULAR = mix(0.45, 0.6, blood);
+	ALBEDO = mix(col, vec3(0.2, 0.006, 0.01), blood);
+	ROUGHNESS = mix(mix(0.52, 0.34, sweat), 0.22, blood);
+	SPECULAR = mix(0.45, 0.5, blood);
 	CLEARCOAT = sweat * (1.0 - blood);
 	CLEARCOAT_ROUGHNESS = 0.3;
 	RIM = 0.22;

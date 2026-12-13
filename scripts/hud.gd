@@ -281,6 +281,8 @@ func clear_post() -> void:
 ## Cinema bars and a REPLAY tag (with a film look) while the knockout replays.
 func show_replay(on: bool) -> void:
 	replay_label.visible = on
+	for n in [p_health, c_health, p_stam, c_stam, p_name, c_name, clock, round_label, pops[0], pops[1]]:
+		n.visible = not on
 	var h := get_viewport().get_visible_rect().size.y * 0.1
 	for i in 2:
 		bars[i].visible = true

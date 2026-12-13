@@ -36,11 +36,12 @@ func kick(amount: float) -> void:
 	_fov_kick = maxf(_fov_kick, amount)
 
 
-func start_ko(body: Node3D) -> void:
+func start_ko(body: Node3D, winner: Node3D) -> void:
 	mode = Mode.KO
 	ko_body = body
-	var to_cam := _pos - body.global_position
-	_orbit = atan2(to_cam.z, to_cam.x)
+	# Start on the far side of the downed fighter: KO'd boxer in the foreground, winner behind.
+	var away := body.global_position - winner.global_position
+	_orbit = atan2(away.z, away.x)
 
 
 ## game_dt freezes with hit-stop; real_dt keeps the shake alive through it.
@@ -65,7 +66,7 @@ func update(game_dt: float, real_dt: float) -> void:
 			desired = f[0]
 			look = f[1]
 		Mode.KO:
-			_orbit += game_dt * 0.3
+			_orbit += game_dt * 0.18  # slow, so the winner doesn't swing in front
 			var c := ko_body.global_position if is_instance_valid(ko_body) else Vector3.ZERO
 			c.y = 0.0
 			desired = c + Vector3(cos(_orbit) * 2.6, 1.35, sin(_orbit) * 2.6)

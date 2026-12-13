@@ -222,7 +222,7 @@ func _on_ko(b: Boxer, _info: Dictionary) -> void:
 	_hit_stop(0.14)
 	if time_effects:
 		_slowmo = 2.2
-	cam.start_ko(b.ragdoll[Boxer.Seg.CHEST])
+	cam.start_ko(b.ragdoll[Boxer.Seg.CHEST], winner)
 	cam.shake(0.8)
 	Sfx.play("hit_head", 3.0, 0.75)
 	Sfx.play("roar", -1.0)

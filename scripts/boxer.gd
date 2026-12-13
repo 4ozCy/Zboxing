@@ -149,6 +149,7 @@ var _step_dur: Array[float] = [0.2, 0.2]
 
 var rig: Node3D
 var segs: Array[Node3D] = []
+var model: FighterModel
 var ragdoll: Array[RigidBody3D] = []
 var _xf: Array[Transform3D] = []
 var _prev_global: Array[Transform3D] = []
@@ -166,6 +167,9 @@ func setup(name_: String, team: Color, trim: Color, skin: Color, hair: Color) ->
 	var mats := BoxerBody.make_materials(team, trim, skin, hair)
 	skin_mats = mats.skin_regions
 	segs = BoxerBody.build(rig, mats)
+	model = FighterModel.new()
+	add_child(model)
+	model.setup(self, mats)
 	_rng.seed = hash(name_)
 	_xf.resize(SEG_COUNT)
 	_prev_global.resize(SEG_COUNT)

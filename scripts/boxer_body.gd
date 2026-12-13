@@ -1,8 +1,8 @@
 class_name BoxerBody
 extends RefCounted
-## Builds a fighter's segmented body (one Node3D per bone, meshes as children) in MMA kit
-## (4 oz open-finger gloves, board shorts, bare feet) and turns it into a Jolt ragdoll on
-## knockout. Skin uses a shader that draws bruises, swelling and bleeding cuts.
+## Builds a fighter's segment nodes (one Node3D per bone; FighterModel skins a mesh onto
+## them, the segments carry the 4 oz gloves) and turns them into a Jolt ragdoll on knockout.
+## Skin uses a shader that draws bruises, swelling and bleeding cuts.
 ##
 ## Segment frames: limbs hang along local -Y from their proximal joint, spine segments
 ## grow along +Y, feet point along -Z. In the rest pose every basis is identity, which is
@@ -185,47 +185,9 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 		n.name = Boxer.Seg.keys()[i]
 		rig.add_child(n)
 		segs.append(n)
-	var sk: Material = mats.skin  # arms, shins, feet
-	var sk_head: Material = mats.skin_regions[S.HEAD]
-	var sk_torso: Material = mats.skin_regions[S.CHEST]
-	# Pelvis: shorts with a waistband.
-	var p := segs[S.PELVIS]
-	_add(p, _cyl(0.165, 0.175, 0.22), Vector3(0, 0, 0), mats.trunks, Vector3(1, 1, 0.72))
-	_add(p, _sphere(0.16, 0.2), Vector3(0, -0.08, 0), mats.trunks, Vector3(1, 1, 0.72))
-	_add(p, _cyl(0.169, 0.169, 0.05), Vector3(0, 0.1, 0), mats.trim, Vector3(1, 1, 0.72))
-	# Abdomen.
-	_add(segs[S.ABDOMEN], _capsule(0.13, 0.34), Vector3(0, 0.1, 0), sk_torso, Vector3(1, 1, 0.68))
-	# Chest: V taper, rounded shoulder line, pecs.
-	var c := segs[S.CHEST]
-	_add(c, _cyl(0.178, 0.135, 0.26), Vector3(0, 0.13, 0), sk_torso, Vector3(1, 1, 0.62))
-	_add(c, _sphere(0.18, 0.16), Vector3(0, 0.245, 0), sk_torso, Vector3(1, 1, 0.62))
-	for sx in [-1.0, 1.0]:
-		_add(c, _sphere(0.075, 0.1), Vector3(0.072 * sx, 0.175, -0.072), sk_torso, Vector3(1.15, 0.85, 0.6))
-		_add(c, _sphere(0.06, 0.12), Vector3(0.1 * sx, 0.285, 0.01), sk_torso, Vector3(1.2, 0.8, 1.0))  # traps
-		_add(c, _sphere(0.07, 0.1), Vector3(0.162 * sx, 0.258, 0.0), sk_torso, Vector3(1.2, 0.85, 0.95))  # shoulder cap
-	# Head: neck, skull, jaw, face, hair, mouthguard.
-	var h := segs[S.HEAD]
-	_add(h, _cyl(0.052, 0.064, 0.14), Vector3(0, 0.05, 0.005), sk_head)
-	_add(h, _sphere(0.098, 0.235), Vector3(0, 0.17, 0), sk_head, Vector3(1, 1, 1.08))
-	_add(h, _sphere(0.072, 0.11), Vector3(0, 0.115, -0.035), sk_head, Vector3(1, 1, 1.1))
-	_add(h, _sphere(0.017, 0.05), Vector3(0, 0.163, -0.104), sk_head)
-	var brow := _add(h, _capsule(0.016, 0.12), Vector3(0, 0.198, -0.09), sk_head)
-	brow.rotation = Vector3(0, 0, PI / 2)
-	for sx in [-1.0, 1.0]:
-		_add(h, _sphere(0.0125, 0.025), Vector3(0.034 * sx, 0.182, -0.092), mats.eye)
-		_add(h, _sphere(0.025, 0.055), Vector3(0.099 * sx, 0.172, 0.005), sk_head, Vector3(0.45, 1, 0.9))
-	_add(h, _sphere(0.102, 0.225), Vector3(0, 0.19, 0.012), mats.hair, Vector3(1, 1, 1.08))
-	_add(h, _box(Vector3(0.05, 0.018, 0.02)), Vector3(0, 0.127, -0.101), mats.guard)
+	var sk: Material = mats.skin
+	# The body itself is FighterModel's skinned mesh; segments only carry the gloves.
 	for side in 2:
-		var sx := -1.0 if side == 0 else 1.0
-		var ua := segs[S.UARM_L if side == 0 else S.UARM_R]
-		_add(ua, _sphere(0.069, 0.2), Vector3(0, -0.065, 0), sk)  # deltoid, tapers into the arm
-		_add(ua, _cyl(0.055, 0.043, 0.27), Vector3(0, -0.15, 0), sk)
-		_add(ua, _sphere(0.047, 0.16), Vector3(0, -0.14, -0.018), sk)  # biceps
-		_add(ua, _sphere(0.043, 0.086), Vector3(0, -0.29, 0), sk)
-		var fa := segs[S.FARM_L if side == 0 else S.FARM_R]
-		_add(fa, _cyl(0.046, 0.037, 0.25), Vector3(0, -0.125, 0), sk)
-		_add(fa, _sphere(0.045, 0.14), Vector3(0, -0.07, -0.008), sk)
 		# 4 oz MMA glove: padding over the knuckles and back of the hand, fingers and thumb
 		# bare on the palm side, wide wrist strap. Glove -Z is the thumb; the palm faces +X on
 		# the left hand and -X on the right.
@@ -240,24 +202,6 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 			fg.rotation = Vector3(0, 0, PI / 2)
 		var thumb := _add(hd, _capsule(0.0125, 0.058), Vector3(0.012 * palm, -0.062, -0.046), sk)
 		thumb.rotation = Vector3(-0.5, 0, 0)
-		# Board shorts down to mid-thigh with a side stripe.
-		var th := segs[S.THIGH_L if side == 0 else S.THIGH_R]
-		var sk_th: Material = mats.skin_regions[S.THIGH_L if side == 0 else S.THIGH_R]
-		_add(th, _cyl(0.118, 0.106, 0.34), Vector3(0, -0.13, 0), mats.trunks)
-		_add(th, _box(Vector3(0.014, 0.33, 0.05)), Vector3(0.108 * sx, -0.13, 0), mats.trim)
-		_add(th, _cyl(0.088, 0.06, 0.44), Vector3(0, -0.22, 0), sk_th)
-		_add(th, _sphere(0.065, 0.26), Vector3(0, -0.26, -0.02), sk_th)
-		_add(th, _sphere(0.054, 0.108), Vector3(0, -0.44, -0.005), sk_th)
-		# Bare feet.
-		var sh := segs[S.SHIN_L if side == 0 else S.SHIN_R]
-		_add(sh, _cyl(0.056, 0.038, 0.42), Vector3(0, -0.21, 0), sk)
-		_add(sh, _sphere(0.052, 0.2), Vector3(0, -0.13, 0.018), sk)  # calf
-		_add(sh, _sphere(0.04, 0.085), Vector3(0, -0.41, 0.004), sk)  # ankle
-		var ft := segs[S.FOOT_L if side == 0 else S.FOOT_R]
-		var sole := _add(ft, _capsule(0.04, 0.25), Vector3(0, -0.052, -0.062), sk, Vector3(1.2, 1, 0.68))
-		sole.rotation = Vector3(PI / 2, 0, 0)
-		_add(ft, _sphere(0.036, 0.07), Vector3(0, -0.05, 0.03), sk)  # heel
-		_add(ft, _sphere(0.032, 0.04), Vector3(-0.008 * sx, -0.068, -0.172), sk, Vector3(1.55, 0.9, 1.0))  # toes
 	for seg in segs:
 		_merge(seg)
 	return segs
@@ -435,8 +379,3 @@ static func _capsule(r: float, height: float) -> CapsuleMesh:
 	m.rings = 4
 	return m
 
-
-static func _box(size: Vector3) -> BoxMesh:
-	var m := BoxMesh.new()
-	m.size = size
-	return m

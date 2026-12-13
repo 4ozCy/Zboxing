@@ -51,8 +51,13 @@ godot --path . --fixed-fps 60 -- --perf                     # draw calls, triang
 ## Layout
 
 - `scripts/boxer.gd`: fighter state, punches and kicks, IK pose, hit detection, bruises and cuts, KO
-- `scripts/boxer_body.gd`: meshes, skin shader, materials, ragdoll bodies and joints
+- `scripts/boxer_body.gd`: glove meshes, skin shader, materials, ragdoll bodies and joints
+- `scripts/fighter_model.gd`: skins the fighter mesh onto the rig (every bone follows its segment)
 - `scripts/main.gd`: fight director (round, hit-stop, slow-mo, blood, KO replay, HUD wiring)
 - `scripts/ko_replay.gd`: records bone transforms and plays the knockout back
 - `scripts/ai_brain.gd`: CPU fighter
 - `scripts/arena.gd`, `fight_camera.gd`, `hud.gd`, `sfx.gd`, `fx.gd`: octagon cage, camera, UI, synthesized audio, particles and blood decals
+
+## Credits
+
+Fighter model: Ultimate Modular Males by Quaternius, CC0 (`assets/fighter/LICENSE.txt`).

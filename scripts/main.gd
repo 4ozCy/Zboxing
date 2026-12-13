@@ -228,7 +228,8 @@ func _on_ko(b: Boxer, _info: Dictionary) -> void:
 	Sfx.play("roar", -1.0)
 	Sfx.excite(1.0)
 	_excite = 1.0
-	hud.announce("K.O.!", Color(1.0, 0.78, 0.2), 2.4)
+	# Let the head snap and the first part of the fall read before the callout covers them.
+	_later(0.9, func() -> void: hud.announce("K.O.!", Color(1.0, 0.78, 0.2), 2.0))
 	var won := winner == player
 	_later(3.8, func() -> void:
 		_ring_bell(3)

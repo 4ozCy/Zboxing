@@ -258,7 +258,38 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 		sole.rotation = Vector3(PI / 2, 0, 0)
 		_add(ft, _sphere(0.036, 0.07), Vector3(0, -0.05, 0.03), sk)  # heel
 		_add(ft, _sphere(0.032, 0.04), Vector3(-0.008 * sx, -0.068, -0.172), sk, Vector3(1.55, 0.9, 1.0))  # toes
+	for seg in segs:
+		_merge(seg)
 	return segs
+
+
+## Bakes a segment's mesh children into one mesh with a surface per material: about 80
+## draw calls per fighter become about 30, which is most of the GPU cost on phones.
+static func _merge(seg: Node3D) -> void:
+	var tools := {}  # material -> SurfaceTool
+	for child in seg.get_children():
+		var mi := child as MeshInstance3D
+		if mi == null:
+			continue
+		var mat: Material = mi.material_override
+		if not tools.has(mat):
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			tools[mat] = st
+		(tools[mat] as SurfaceTool).append_from(mi.mesh, 0, mi.transform)
+		seg.remove_child(mi)
+		mi.free()
+	if tools.is_empty():
+		return
+	var am := ArrayMesh.new()
+	for mat in tools:
+		var st: SurfaceTool = tools[mat]
+		st.commit(am)
+		am.surface_set_material(am.get_surface_count() - 1, mat)
+	var out := MeshInstance3D.new()
+	out.name = "Body"
+	out.mesh = am
+	seg.add_child(out)
 
 
 ## Rest pose in rig space: standing straight, arms hanging, every basis identity.

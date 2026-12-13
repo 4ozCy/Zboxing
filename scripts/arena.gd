@@ -298,16 +298,18 @@ static func _ring(parent: Node3D) -> void:
 
 static func _crowd(parent: Node3D) -> ShaderMaterial:
 	var st := SurfaceTool.new()
-	var body := CapsuleMesh.new()
-	body.radius = 0.21
+	var body := CylinderMesh.new()  # seated torso: ~30 triangles, the crowd is 1000+ people
+	body.top_radius = 0.16
+	body.bottom_radius = 0.22
 	body.height = 0.95
-	body.radial_segments = 8
-	body.rings = 2
+	body.radial_segments = 6
+	body.rings = 1
+	body.cap_bottom = false
 	var head := SphereMesh.new()
 	head.radius = 0.11
 	head.height = 0.22
-	head.radial_segments = 8
-	head.rings = 4
+	head.radial_segments = 6
+	head.rings = 3
 	st.append_from(body, 0, Transform3D())
 	st.append_from(head, 0, Transform3D(Basis(), Vector3(0, 0.62, 0)))
 	var mesh := st.commit()
@@ -321,7 +323,7 @@ static func _crowd(parent: Node3D) -> ShaderMaterial:
 	rng.seed = 1234
 	var xforms: Array[Transform3D] = []
 	var tints: Array[Color] = []
-	for row in 11:
+	for row in 9:
 		var half := 5.6 + row * 0.85
 		var y := FLOOR_Y + 0.5 + row * 0.42
 		var count := int(half * 8.0 / 0.66)

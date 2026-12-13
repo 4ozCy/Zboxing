@@ -43,6 +43,7 @@ Use `--export-debug` to sign with the editor's debug keystore instead.
 ```sh
 godot --headless --path . --fixed-fps 60 -- --selftest      # 62 gameplay/rig/damage/ragdoll/replay checks
 godot --path . --fixed-fps 60 -- --shots=/tmp/shots         # scripted screenshots
+godot --path . --fixed-fps 60 -- --perf                     # draw calls, triangles and where they come from
 ```
 
 `scripts/harness.gd` drives both; it is only loaded when one of those flags is passed.

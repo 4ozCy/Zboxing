@@ -53,6 +53,8 @@ func _ready() -> void:
 	_start_intro()
 	var args := OS.get_cmdline_user_args()
 	for a in args:
+		if a == "--perf":
+			add_child(load("res://scripts/perf_probe.gd").new())
 		if a == "--selftest" or a.begins_with("--shots"):
 			var h: Node = load("res://scripts/harness.gd").new()
 			h.set("main", self)

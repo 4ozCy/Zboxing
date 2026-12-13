@@ -15,6 +15,10 @@ var _noise := FastNoiseLite.new()
 var _t := 0.0
 var _intro_t := 0.0
 var _orbit := 0.0
+var _orbit_dir := 1.0
+var _ko_ang := 0.0
+var _ko_rad := 2.6
+var _ko_h := 1.35
 var _pos := Vector3(0, 3, 6)
 var _look := Vector3(0, 1.2, 0)
 
@@ -39,9 +43,17 @@ func kick(amount: float) -> void:
 func start_ko(body: Node3D, winner: Node3D) -> void:
 	mode = Mode.KO
 	ko_body = body
-	# Start on the far side of the downed fighter: KO'd boxer in the foreground, winner behind.
-	var away := body.global_position - winner.global_position
-	_orbit = atan2(away.z, away.x)
+	# Settle side-on to the winner/loser line (both in frame, no occlusion), on whichever
+	# side is nearer, then drift slowly toward behind the downed fighter.
+	var c := body.global_position
+	var away := atan2(c.z - winner.global_position.z, c.x - winner.global_position.x)
+	_ko_ang = atan2(_pos.z - c.z, _pos.x - c.x)
+	_ko_rad = Vector2(_pos.x - c.x, _pos.z - c.z).length()
+	_ko_h = _pos.y
+	var a1 := away + PI / 2.0
+	var a2 := away - PI / 2.0
+	_orbit = a1 if absf(angle_difference(_ko_ang, a1)) < absf(angle_difference(_ko_ang, a2)) else a2
+	_orbit_dir = signf(angle_difference(_orbit, away))
 
 
 ## game_dt freezes with hit-stop; real_dt keeps the shake alive through it.
@@ -66,12 +78,17 @@ func update(game_dt: float, real_dt: float) -> void:
 			desired = f[0]
 			look = f[1]
 		Mode.KO:
-			_orbit += game_dt * 0.18  # slow, so the winner doesn't swing in front
+			_orbit += _orbit_dir * game_dt * 0.18
 			var c := ko_body.global_position if is_instance_valid(ko_body) else Vector3.ZERO
 			c.y = 0.0
-			desired = c + Vector3(cos(_orbit) * 2.6, 1.35, sin(_orbit) * 2.6)
+			# Swing round in polar coordinates so the move never cuts through the fighters.
+			var k := RigMath.damp(1.6, game_dt)
+			_ko_ang = lerp_angle(_ko_ang, _orbit, k)
+			_ko_rad = lerpf(_ko_rad, 2.6, k)
+			_ko_h = lerpf(_ko_h, 1.35, k)
+			desired = c + Vector3(cos(_ko_ang) * _ko_rad, _ko_h, sin(_ko_ang) * _ko_rad)
 			look = c + Vector3(0, 0.35, 0)
-			follow_rate = 2.0
+			follow_rate = 20.0
 	_pos = _pos.lerp(desired, RigMath.damp(follow_rate, game_dt if mode != Mode.INTRO else real_dt))
 	_look = _look.lerp(look, RigMath.damp(follow_rate * 1.4, game_dt if mode != Mode.INTRO else real_dt))
 	_trauma = maxf(_trauma - real_dt * 1.6, 0.0)

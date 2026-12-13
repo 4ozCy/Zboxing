@@ -267,8 +267,19 @@ func _run_selftest() -> void:
 	if c.ragdoll.size() == 16:
 		var peak_err := 0.0
 		var knee_bad := 0.0
+		var cam_clear := 99.0
+		var blocked := 0
 		for f in 300:
 			await _frames(1)
+			# KO camera: keeps its distance, and once it has swung round the winner never blocks the view.
+			var cam_p: Vector3 = main.cam.global_position
+			var down := c.ragdoll[S.CHEST].global_position
+			cam_clear = minf(cam_clear, minf(cam_p.distance_to(p.head_center()), cam_p.distance_to(down)))
+			if f >= 90:
+				var seg := down - cam_p
+				var tt := clampf((p.chest_center() - cam_p).dot(seg) / seg.length_squared(), 0.0, 1.0)
+				if tt > 0.05 and tt < 0.95 and (cam_p + seg * tt).distance_to(p.chest_center()) < 0.25:
+					blocked += 1
 			var je := _joint_error(c)
 			if OS.get_environment("ZB_TRACE") != "" and (f < 12 or je > 0.04):
 				print("ragdoll f%d gap %.3f %s" % [f, je, _worst_joint])
@@ -287,6 +298,8 @@ func _run_selftest() -> void:
 		_check("ko: no NaN, nothing sinks through the floor", finite and lowest > -0.2, "lowest %.2f" % lowest)
 		_check("ko: joints hold together", peak_err < 0.045, "peak gap %.3f m" % peak_err)
 		_check("ko: knees never bend forward", knee_bad < 0.35, "worst %.2f rad" % knee_bad)
+		_check("ko: camera keeps clear of both fighters", cam_clear > 1.2, "closest %.2f m" % cam_clear)
+		_check("ko: winner never blocks the knockdown shot", blocked == 0, "%d blocked frames" % blocked)
 
 	print("\nSELFTEST  %d passed, %d failed" % [_passes, _fails.size()])
 	for f in _fails:

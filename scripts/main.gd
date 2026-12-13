@@ -205,6 +205,8 @@ func _on_landed(att: Boxer, vic: Boxer, info: Dictionary) -> void:
 		hud.pop(side, "BODY SHOT", Color(1.0, 0.6, 0.3))
 	if vic == player:
 		hud.hurt_flash(0.25 + 0.45 * strength)
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(int(18 + 45 * strength) if vic == player else int(10 + 20 * strength))
 
 
 func _on_rocked(b: Boxer) -> void:

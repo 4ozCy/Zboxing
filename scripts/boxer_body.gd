@@ -133,6 +133,7 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 	for sx in [-1.0, 1.0]:
 		_add(c, _sphere(0.075, 0.1), Vector3(0.072 * sx, 0.175, -0.072), sk, Vector3(1.15, 0.85, 0.6))
 		_add(c, _sphere(0.06, 0.12), Vector3(0.1 * sx, 0.285, 0.01), sk, Vector3(1.2, 0.8, 1.0))  # traps
+		_add(c, _sphere(0.07, 0.1), Vector3(0.162 * sx, 0.258, 0.0), sk, Vector3(1.2, 0.85, 0.95))  # shoulder cap
 	# Head: neck, skull, jaw, face, hair, mouthguard.
 	var h := segs[S.HEAD]
 	_add(h, _cyl(0.052, 0.064, 0.14), Vector3(0, 0.05, 0.005), sk)
@@ -149,7 +150,7 @@ static func build(rig: Node3D, mats: Dictionary) -> Array[Node3D]:
 	for side in 2:
 		var sx := -1.0 if side == 0 else 1.0
 		var ua := segs[S.UARM_L if side == 0 else S.UARM_R]
-		_add(ua, _sphere(0.068, 0.15), Vector3(0, -0.03, 0), sk)  # deltoid
+		_add(ua, _sphere(0.069, 0.2), Vector3(0, -0.065, 0), sk)  # deltoid, tapers into the arm
 		_add(ua, _cyl(0.055, 0.043, 0.27), Vector3(0, -0.15, 0), sk)
 		_add(ua, _sphere(0.047, 0.16), Vector3(0, -0.14, -0.018), sk)  # biceps
 		_add(ua, _sphere(0.043, 0.086), Vector3(0, -0.29, 0), sk)

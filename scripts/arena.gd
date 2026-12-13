@@ -98,7 +98,7 @@ static func _lights(parent: Node3D) -> void:
 
 static func _ring(parent: Node3D) -> void:
 	var canvas_mat := StandardMaterial3D.new()
-	canvas_mat.albedo_color = Color(0.5, 0.58, 0.7)
+	canvas_mat.albedo_color = Color(0.36, 0.42, 0.52)  # darker so the key spot doesn't blow out the floor
 	canvas_mat.roughness = 0.88
 	var noise := FastNoiseLite.new()
 	noise.frequency = 0.03
@@ -234,13 +234,13 @@ static func _ring(parent: Node3D) -> void:
 	var banner := Label3D.new()
 	banner.text = "ZBOXING  WORLD  CHAMPIONSHIP"
 	banner.font_size = 160
-	banner.pixel_size = 0.012
+	banner.pixel_size = 0.0065
 	banner.modulate = Color(1.6, 1.2, 0.55)
 	banner.shaded = false
-	banner.position = Vector3(0, 4.6, -12.5)
+	banner.position = Vector3(0, 5.6, -12.5)
 	parent.add_child(banner)
 	var banner2 := banner.duplicate() as Label3D
-	banner2.position = Vector3(0, 4.6, 12.5)
+	banner2.position = Vector3(0, 5.6, 12.5)
 	banner2.rotation.y = PI
 	parent.add_child(banner2)
 

@@ -92,7 +92,8 @@ func _follow_target() -> Array:
 	fwd = fwd.normalized() if fwd.length_squared() > 1e-4 else Vector3.FORWARD
 	var right := fwd.cross(Vector3.UP)
 	var gap := clampf(pp.distance_to(cp), 0.7, 3.0)
-	var back := 2.0 + gap * 0.35
-	var pos := pp - fwd * back + right * 0.8 + Vector3.UP * 1.9
-	var look := pp.lerp(cp, 0.62) + Vector3.UP * 1.3
+	# Wide enough off-axis that the player's back never hides the opponent (~12° apart).
+	var back := 1.9 + gap * 0.3
+	var pos := pp - fwd * back + right * 1.75 + Vector3.UP * 2.2
+	var look := pp.lerp(cp, 0.68) + Vector3.UP * 1.15
 	return [pos, look]

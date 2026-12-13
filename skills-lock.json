@@ -6,6 +6,13 @@
       "skillPath": "skills/godot/godot-3d-essentials/SKILL.md",
       "source": "gamedev-skills/awesome-gamedev-agent-skills",
       "sourceType": "github"
+    },
+    "godot-interactive": {
+      "commit": "881ff9d285b8dfa5e343ce1b32bdcff367fe89f8",
+      "computedHash": "8b97f45aa9cba8edfdc686f56340e6ccd27403ebd4aa2b5524942d618d3a024d",
+      "skillPath": "skills/godot-interactive/SKILL.md",
+      "source": "alexmeckes/godot-claude-skills",
+      "sourceType": "github"
     }
   },
   "version": 2
